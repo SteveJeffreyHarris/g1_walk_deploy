@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.venv/
+deploy_logs/
+deploy_artifacts/reports/
+scripts/deploy/bridge/g1_bridge
+scripts/deploy/bridge/libg1bridge_client.so
+*.log

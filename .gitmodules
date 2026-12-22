@@ -1,0 +1,9 @@
+[submodule "unitree_mujoco"]
+	path = unitree_mujoco
+	url = https://github.com/unitreerobotics/unitree_mujoco.git
+[submodule "unitree_sdk2"]
+	path = unitree_sdk2
+	url = https://github.com/unitreerobotics/unitree_sdk2.git
+[submodule "unitree_sdk2_python"]
+	path = unitree_sdk2_python
+	url = https://github.com/unitreerobotics/unitree_sdk2_python.git
