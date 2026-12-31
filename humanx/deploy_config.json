@@ -362,5 +362,13 @@
   "robot": {
     "urdf": "robot/g1_29dof_dex3_open.urdf",
     "hand_type": "dex3_1_fixed_open"
+  },
+  "ball": {
+    "radius": 0.1,
+    "mass": 0.5,
+    "friction": 1.0,
+    "restitution": 0.81,
+    "linear_damping": 0.01,
+    "angular_damping": 0.01
   }
 }

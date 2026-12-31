@@ -475,6 +475,39 @@ python scripts/humanx/sim2sim.py --config deploy_config_rubber.json
 
 不要把 `--seconds` 设置为超过参考时长来评估策略稳定性；训练 episode 在参考结束后结束，超时运行属于分布外测试。
 
+### 11.5 篮球物理与接球判定
+
+Sim2Sim 现在默认加入：
+
+- 半径 `0.1m`、质量 `0.5kg` 的篮球刚体；
+- 参考动作给出的初始球位置和速度；
+- 球与地面、机器人、手部的碰撞；
+- 使用仿真球位置构造 `local_curr_ball_position`；
+- 手球接触检测；
+- 最小手球距离、首次接触时间、最终球高和球速；
+- `catch_success` 判定。
+
+Dex3 使用训练手部偏移处的盒形手掌碰撞代理；橡胶手使用官方 MJCF 的橡胶手网格。手指级接触尚未模拟。
+
+当前真实物理结果：
+
+```text
+Dex3：发生手掌接触，但球被弹开，catch_success = false
+橡胶手：没有发生手球接触，catch_success = false
+```
+
+报告和视频：
+
+```text
+deploy_logs/humanx_ball_physics/summary.json
+deploy_logs/humanx_ball_physics/dex3.json
+deploy_logs/humanx_ball_physics/dex3.mp4
+deploy_logs/humanx_ball_physics/rubber.json
+deploy_logs/humanx_ball_physics/rubber.mp4
+```
+
+因此当前不能宣称“Sim2Sim 接球成功”。下一步需要精确 Dex3 手部网格和真实的双手夹持/承接约束。
+
 ## 12. 第五步：D435 球观测联调
 
 现有球观测适配已经存在：
