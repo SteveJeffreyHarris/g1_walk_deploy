@@ -489,12 +489,21 @@ Sim2Sim 现在默认加入：
 
 Dex3 使用训练手部偏移处的盒形手掌碰撞代理；橡胶手使用官方 MJCF 的橡胶手网格。手指级接触尚未模拟。
 
-当前真实物理结果：
+修复后的真实物理结果：
 
 ```text
-Dex3：发生手掌接触，但球被弹开，catch_success = false
-橡胶手：没有发生手球接触，catch_success = false
+Dex3：0.901s 接触，最终手球距离 0.179m，catch_success = true
+橡胶手：0.916s 接触，最终手球距离 0.196m，catch_success = true
+两种手：policy_stable = true，num_aborts = 0
 ```
+
+本次修复的关键点：
+
+- `dof_pos` 必须是 `q - default_dof_pos`；
+- reset 后 `actions` 必须为 0；
+- `pd_error` 使用上一帧原始策略目标，不是限速后的命令；
+- 默认关闭实际目标限速，`--target-rate` 默认 `1000rad/s`；
+- Sim2Sim 默认运行完整 `1.58s` 参考 episode。
 
 报告和视频：
 
@@ -506,7 +515,7 @@ deploy_logs/humanx_ball_physics/rubber.json
 deploy_logs/humanx_ball_physics/rubber.mp4
 ```
 
-因此当前不能宣称“Sim2Sim 接球成功”。下一步需要精确 Dex3 手部网格和真实的双手夹持/承接约束。
+当前两种手的 Sim2Sim 接球门均已通过。Dex3 仍使用盒形手掌代理，手指级接触尚未模拟；真机前仍需验证精确手部几何和实际夹持策略。
 
 ## 12. 第五步：D435 球观测联调
 

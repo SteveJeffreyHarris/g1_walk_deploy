@@ -46,7 +46,7 @@ def test_reference_and_observation_contract():
     assert result.abort is None
     np.testing.assert_allclose(result.obs[0:29], np.zeros(29))
     np.testing.assert_allclose(result.obs[29:32], np.zeros(3))
-    np.testing.assert_allclose(result.obs[32:61], ref.dof[0])
+    np.testing.assert_allclose(result.obs[32:61], ref.dof[0] - cfg.default_q)
     np.testing.assert_allclose(result.obs[61:90], np.zeros(29))
     np.testing.assert_allclose(result.obs[90:474], np.zeros(384))
     np.testing.assert_allclose(result.obs[474:477], ref.ball_local(0.5, ref.root_pos[0], quat))
@@ -86,6 +86,8 @@ def test_history_and_standby_contract():
         cfg.default_q + cfg.action_scale * runtime.last_action,
         cfg.default_q,
     )
+    runtime.reset(ref.dof[0])
+    np.testing.assert_allclose(runtime.last_action, np.zeros(29))
 
 
 def test_fixed_hand_pose():

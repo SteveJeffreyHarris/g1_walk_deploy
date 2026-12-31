@@ -111,7 +111,7 @@ def main() -> None:
     parser.add_argument("--post-seconds", type=float, default=0.0, help="extra PD hold after the reference for catch-outcome inspection")
     parser.add_argument("--standby-seconds", type=float, default=0.0, help="PD hold at the reference first frame before POLICY")
     parser.add_argument("--init-pose", choices=("reference", "default"), default="reference")
-    parser.add_argument("--target-rate", type=float, default=2.0, help="maximum joint target slew [rad/s]")
+    parser.add_argument("--target-rate", type=float, default=1000.0, help="joint target slew [rad/s]; default 1000 disables practical slewing to match training")
     parser.add_argument("--policy-hz", type=float, default=100.0)
     parser.add_argument("--no-ball-physics", action="store_false", dest="ball_physics", default=True)
     parser.add_argument("--catch-distance", type=float, default=0.35, help="maximum final ball-to-hand distance for a successful catch [m]")
@@ -166,8 +166,9 @@ def main() -> None:
     steps = int(round(total_seconds / model.opt.timestep))
     policy_start_step = int(round(args.standby_seconds / model.opt.timestep))
     policy_end_step = int(round((args.standby_seconds + args.seconds) / model.opt.timestep))
-    runtime.reset(initial_q)
+    runtime.reset()
     target_q = initial_q.copy()
+    policy_target_q = cfg.default_q.copy()
     min_height = np.inf
     standby_min_height = np.inf
     motion_min_height = np.inf
@@ -219,14 +220,16 @@ def main() -> None:
                     standby_steps += 1
                 elif in_policy:
                     if step == policy_start_step:
-                        runtime.reset(initial_q)
+                        runtime.reset()
                         target_q = initial_q.copy()
+                        policy_target_q = cfg.default_q.copy()
                     motion_time = sim_time - args.standby_seconds
                     ball_local = None
                     if ball_jid is not None:
                         ball_world = data.xpos[model.jnt_bodyid[ball_jid]].copy()
                         ball_local = world_to_heading_local(ball_world, root_pos, quat)
-                    result = runtime.step(q, dq, gyro, quat, root_pos, motion_time, ball_pos_local=ball_local, previous_target_q=target_q)
+                    result = runtime.step(q, dq, gyro, quat, root_pos, motion_time, ball_pos_local=ball_local, previous_target_q=policy_target_q)
+                    policy_target_q = result.target_q.copy()
                     max_delta = args.target_rate * policy_dt
                     target_q = np.clip(result.target_q, target_q - max_delta, target_q + max_delta)
                     max_action = max(max_action, float(np.max(np.abs(result.action))))

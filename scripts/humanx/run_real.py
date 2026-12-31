@@ -102,6 +102,7 @@ class HumanXRealRunner:
         self.stop = threading.Event()
         self.cmd_lock = threading.Lock()
         self.cmd_q = self.stand_q.copy()
+        self.policy_target_q = self.stand_q.copy()
         self.cmd_kp = np.zeros(N)
         self.cmd_kd = np.full(N, DAMP_KD)
         self.cmd_mode = bytes([1] * N + [0] * (gb.NM - N))
@@ -221,6 +222,7 @@ class HumanXRealRunner:
                     return
                 self.motion_start_t = now
                 self.runtime.reset(self.stand_q)
+                self.policy_target_q = self.stand_q.copy()
                 self.set_state("POLICY")
                 return
         self.pending.clear()
@@ -283,8 +285,9 @@ class HumanXRealRunner:
                 self.base_pos,
                 motion_time,
                 ball_pos_local=ball,
-                previous_target_q=self.cmd_q,
+                previous_target_q=self.policy_target_q,
             )
+            self.policy_target_q = result.target_q.copy()
             if result.abort:
                 self.damp(result.abort)
                 return
@@ -400,7 +403,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--cmd-hz", type=float, default=1000.0)
     parser.add_argument("--align-seconds", type=float, default=3.0)
     parser.add_argument("--hold-min-s", type=float, default=1.0)
-    parser.add_argument("--target-rate", type=float, default=2.0)
+    parser.add_argument("--target-rate", type=float, default=1000.0, help="default matches training; lower values change policy dynamics")
     parser.add_argument("--max-temp", type=float, default=75.0)
     parser.add_argument("--max-tilt-deg", type=float, default=60.0)
     parser.add_argument("--base-x", type=float, default=0.0)

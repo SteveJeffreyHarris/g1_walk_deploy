@@ -46,19 +46,16 @@ class HumanXRuntime:
         self.config = config
         self.policy = policy or HumanXOnnxPolicy(config.policy_path)
         self.reference = CatchReference(config)
-        self.obs_builder = HumanXObsBuilder()
+        self.obs_builder = HumanXObsBuilder(config.default_q)
         self.last_action = np.zeros(config.num_joints, dtype=np.float64)
         self.max_abs_action = 100.0
         self.max_vel_frac = 0.8
         self.max_tilt_rad = np.radians(60.0)
 
     def reset(self, initial_target_q: np.ndarray | None = None) -> None:
+        # Training reset always zeroes actions, regardless of the sampled robot pose.
         self.obs_builder.reset()
-        if initial_target_q is None:
-            self.last_action.fill(0.0)
-        else:
-            target = np.asarray(initial_target_q, dtype=np.float64).reshape(self.config.num_joints)
-            self.last_action = (target - self.config.default_q) / self.config.action_scale
+        self.last_action.fill(0.0)
 
     def step(
         self,

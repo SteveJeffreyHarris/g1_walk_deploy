@@ -68,6 +68,7 @@ def verify(bundle: Path, config_name: str = "deploy_config.json") -> dict:
     assert result.abort is None
     expected_target = np.clip(cfg.default_q + cfg.action_scale * result.action, cfg.pos_lower, cfg.pos_upper)
     assert np.allclose(result.target_q, expected_target)
+    assert np.allclose(result.obs[32:61], ref.dof[0] - cfg.default_q)
     assert np.allclose(result.obs[477:506], cfg.default_q - ref.dof[0])
     assert np.allclose(result.obs[90:474], 0.0)
     assert np.linalg.norm(ref.ball_local(0.5, ref.root_pos[0], quat_wxyz)) > 0.0

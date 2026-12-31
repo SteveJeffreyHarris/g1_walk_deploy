@@ -29,9 +29,10 @@ class HumanXObsBuilder:
         "projected_gravity",
     )
 
-    def __init__(self, history_length: int = 4):
+    def __init__(self, default_q: np.ndarray, history_length: int = 4):
         if history_length != 4:
             raise ValueError("HumanX model_13900 requires history_length=4")
+        self.default_q = np.asarray(default_q, dtype=np.float64).reshape(29)
         self.history_length = history_length
         self.history = np.zeros((history_length, 96), dtype=np.float64)
 
@@ -51,7 +52,7 @@ class HumanXObsBuilder:
             [
                 np.asarray(last_action, dtype=np.float64),
                 np.asarray(gyro, dtype=np.float64) * 0.25,
-                np.asarray(q, dtype=np.float64),
+                np.asarray(q, dtype=np.float64) - self.default_q,
                 np.asarray(dq, dtype=np.float64) * 0.05,
                 np.asarray(ball_pos, dtype=np.float64),
                 projected_gravity(quat_wxyz),
@@ -83,7 +84,7 @@ class HumanXObsBuilder:
             [
                 np.asarray(last_action, dtype=np.float64),
                 np.asarray(gyro, dtype=np.float64) * 0.25,
-                np.asarray(q, dtype=np.float64),
+                np.asarray(q, dtype=np.float64) - self.default_q,
                 np.asarray(dq, dtype=np.float64) * 0.05,
                 history,
                 np.asarray(ball_pos, dtype=np.float64),
