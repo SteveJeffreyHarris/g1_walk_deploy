@@ -8,7 +8,7 @@ import numpy as np
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
-from humanx_deploy import Dex3FixedHand, HumanXConfig, HumanXOnnxPolicy, HumanXRuntime  # noqa: E402
+from humanx_deploy import Dex3FixedHand, DynamicCatchClock, HumanXConfig, HumanXOnnxPolicy, HumanXRuntime  # noqa: E402
 
 
 def test_config_and_policy_contract():
@@ -98,6 +98,22 @@ def test_fixed_hand_pose():
     assert np.isclose(values[0], -np.pi / 3.0)
     assert np.isclose(values[7], np.pi / 3.0)
     assert all(np.isclose(values[i], 0.0) for i in range(14) if i not in (0, 7))
+
+
+def test_dynamic_catch_clock():
+    cfg = HumanXConfig.load(REPO / "humanx")
+    ref = HumanXRuntime(cfg).reference
+    clock = DynamicCatchClock(ref)
+    ball_pos = ref.obj_pos[0]
+    ball_vel = (ref.obj_pos[1] - ref.obj_pos[0]) / ref.dt
+    assert np.isinf(clock.time_to_catch(ball_pos, np.zeros(3)))
+    assert clock.reference_time(ball_pos, np.zeros(3)) == 0.0
+    ttc = clock.time_to_catch(ball_pos, ball_vel)
+    assert 0.8 < ttc < 1.0
+    assert 0.0 <= clock.reference_time(ball_pos, ball_vel) <= cfg.contact_time
+    assert ref.sample_dof(0.5).shape == (29,)
+    assert ref.sample_root_pos(0.5).shape == (3,)
+    assert ref.sample_root_quat_xyzw(0.5).shape == (4,)
 
 
 def test_rubber_hand_config_and_runtime():

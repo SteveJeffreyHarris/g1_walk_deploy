@@ -54,6 +54,19 @@ class CatchReference:
         i0, i1, blend = self._frame_blend(t)
         return (1.0 - blend) * self.obj_pos[i0] + blend * self.obj_pos[i1]
 
+    def sample_dof(self, t: float) -> np.ndarray:
+        i0, i1, blend = self._frame_blend(t)
+        return (1.0 - blend) * self.dof[i0] + blend * self.dof[i1]
+
+    def sample_root_pos(self, t: float) -> np.ndarray:
+        i0, i1, blend = self._frame_blend(t)
+        return (1.0 - blend) * self.root_pos[i0] + blend * self.root_pos[i1]
+
+    def sample_root_quat_xyzw(self, t: float) -> np.ndarray:
+        i0, i1, blend = self._frame_blend(t)
+        quat = (1.0 - blend) * self.root_quat_xyzw[i0] + blend * self.root_quat_xyzw[i1]
+        return quat / np.linalg.norm(quat)
+
     def stand_command(self, root_pos: np.ndarray | None = None, root_quat_wxyz: np.ndarray | None = None) -> np.ndarray:
         root_pos = self.root_pos[0] if root_pos is None else np.asarray(root_pos, dtype=np.float64)
         root_quat_xyzw = self.root_quat_xyzw[0] if root_quat_wxyz is None else np.asarray(root_quat_wxyz, dtype=np.float64)[[1, 2, 3, 0]]
@@ -83,3 +96,38 @@ class CatchReference:
 
     def ball_local(self, motion_time: float, root_pos: np.ndarray, root_quat_wxyz: np.ndarray) -> np.ndarray:
         return world_to_heading_local(self.sample_ball(motion_time), root_pos, root_quat_wxyz)
+
+
+class DynamicCatchClock:
+    """Synchronise reference time to the ball's estimated time-to-catch."""
+
+    def __init__(self, reference: CatchReference, catch_radius: float = 0.25, gravity: float = 9.81):
+        self.reference = reference
+        self.catch_radius = float(catch_radius)
+        self.gravity = np.array([0.0, 0.0, -float(gravity)], dtype=np.float64)
+        self.catch_center = reference.sample_hands(reference.config.contact_time).mean(axis=0)
+
+    def time_to_catch(self, ball_pos: np.ndarray, ball_vel: np.ndarray, max_time: float = 3.0) -> float:
+        ball_pos = np.asarray(ball_pos, dtype=np.float64)
+        ball_vel = np.asarray(ball_vel, dtype=np.float64)
+        if np.linalg.norm(ball_vel) < 1e-4:
+            return float("inf")
+        step = 0.002
+        times = np.arange(0.0, max_time + step, step)
+        pred = ball_pos[None] + times[:, None] * ball_vel[None] + 0.5 * times[:, None] ** 2 * self.gravity[None]
+        distances = np.linalg.norm(pred - self.catch_center[None], axis=1)
+        idx = int(np.argmin(distances))
+        if distances[idx] > self.catch_radius:
+            return float("inf")
+        lo = max(0.0, float(times[idx]) - step)
+        hi = min(max_time, float(times[idx]) + step)
+        fine = np.linspace(lo, hi, 101)
+        pred = ball_pos[None] + fine[:, None] * ball_vel[None] + 0.5 * fine[:, None] ** 2 * self.gravity[None]
+        distances = np.linalg.norm(pred - self.catch_center[None], axis=1)
+        return float(fine[int(np.argmin(distances))])
+
+    def reference_time(self, ball_pos: np.ndarray, ball_vel: np.ndarray) -> float:
+        ttc = self.time_to_catch(ball_pos, ball_vel)
+        if not np.isfinite(ttc):
+            return 0.0
+        return float(np.clip(self.reference.config.contact_time - ttc, 0.0, self.reference.duration))

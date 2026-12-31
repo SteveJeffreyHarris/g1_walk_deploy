@@ -505,8 +505,8 @@ Dex3 使用训练手部偏移处的盒形手掌碰撞代理；橡胶手使用官
 修复后的真实物理结果：
 
 ```text
-Dex3：0.901s 接触，最终手球距离 0.179m，catch_success = true
-橡胶手：0.916s 接触，最终手球距离 0.196m，catch_success = true
+Dex3：发射后 0.906s 接触，最终手球距离 0.183m，catch_success = true
+橡胶手：发射后 0.917s 接触，最终手球距离 0.166m，catch_success = true
 两种手：policy_stable = true，num_aborts = 0
 ```
 
@@ -529,6 +529,35 @@ humanx/videos/sim2sim/rubber.mp4
 ```
 
 当前两种手的 Sim2Sim 接球门均已通过。Dex3 仍使用盒形手掌代理，手指级接触尚未模拟；真机前仍需验证精确手部几何和实际夹持策略。
+
+### 11.6 动态 TTC 参考时钟
+
+Sim2Sim 现在按以下逻辑更新参考帧：
+
+```text
+TTC = 预测球进入接球范围所需时间
+t_ref = 0.92 - TTC
+```
+
+具体行为：
+
+- 球静止：`TTC = inf`，`t_ref = 0`；
+- 球缓慢但不可达：`TTC = inf`，`t_ref = 0`；
+- 球发出：`TTC` 有限，`t_ref` 从 0 开始增加；
+- 球接近接球范围：`t_ref` 接近 `0.92s`；
+- 接触后：锁定 `t_ref = 0.92s`，随后按真实时间继续到 `1.58s`；
+- 发射后 `t_ref` 单调不回退。
+
+默认场景：
+
+```text
+WAIT_BALL 0.1s
+→ ALIGN 0.1s
+→ 发球
+→ POLICY 1.58s
+```
+
+长静止等待不应运行接球策略，应由独立 ready 控制器保持；发球瞬间才 reset 策略历史并启动动态时钟。
 
 ## 12. 第五步：D435 球观测联调
 
