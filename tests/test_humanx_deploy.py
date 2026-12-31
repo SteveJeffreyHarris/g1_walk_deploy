@@ -1,0 +1,56 @@
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import numpy as np
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "src"))
+
+from humanx_deploy import Dex3FixedHand, HumanXConfig, HumanXOnnxPolicy, HumanXRuntime  # noqa: E402
+
+
+def test_config_and_policy_contract():
+    cfg = HumanXConfig.load(REPO / "humanx")
+    assert cfg.num_joints == 29
+    assert cfg.control_dt == 0.01
+    assert cfg.policy_path.exists()
+    assert cfg.reference_path.exists()
+    policy = HumanXOnnxPolicy(cfg.policy_path)
+    action = policy(np.zeros(572, dtype=np.float32))
+    assert action.shape == (29,)
+    assert np.all(np.isfinite(action))
+
+
+def test_reference_and_observation_contract():
+    cfg = HumanXConfig.load(REPO / "humanx")
+    runtime = HumanXRuntime(cfg)
+    ref = runtime.reference
+    assert ref.hand_world.shape == (ref.num_frames, 2, 3)
+    assert np.all(np.isfinite(ref.hand_world))
+    quat = ref.root_quat_xyzw[0][[3, 0, 1, 2]]
+    command = ref.command(0.5, ref.root_pos[0], quat)
+    assert command.shape == (63,)
+    assert np.all(np.isfinite(command))
+    result = runtime.step(
+        q=ref.dof[0],
+        dq=np.zeros(29),
+        gyro=np.zeros(3),
+        quat_wxyz=quat,
+        root_pos=ref.root_pos[0],
+        motion_time=0.5,
+    )
+    assert result.obs.shape == (572,)
+    assert result.target_q.shape == (29,)
+    assert result.abort is None
+
+
+def test_fixed_hand_pose():
+    cfg = HumanXConfig.load(REPO / "humanx")
+    hand = Dex3FixedHand.from_config(cfg)
+    values = hand.positions()
+    assert len(values) == 14
+    assert np.isclose(values[0], -np.pi / 3.0)
+    assert np.isclose(values[7], np.pi / 3.0)
+    assert all(np.isclose(values[i], 0.0) for i in range(14) if i not in (0, 7))

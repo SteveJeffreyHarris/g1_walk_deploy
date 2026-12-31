@@ -1,0 +1,33 @@
+{
+  "jit_input_shape": [
+    1,
+    572
+  ],
+  "jit_output_shape": [
+    1,
+    29
+  ],
+  "onnx_inputs": [
+    {
+      "name": "actor_obs",
+      "shape": [
+        1,
+        572
+      ],
+      "type": "tensor(float)"
+    }
+  ],
+  "onnx_outputs": [
+    {
+      "name": "action",
+      "shape": [
+        1,
+        29
+      ],
+      "type": "tensor(float)"
+    }
+  ],
+  "random_input_tests": 5,
+  "max_abs_error_jit_vs_onnx": 8.106231689453125e-06,
+  "passed": true
+}
