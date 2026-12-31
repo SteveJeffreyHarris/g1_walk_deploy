@@ -107,16 +107,18 @@ pd_error = target_q - measured_q
 `actor_obs` 总维度 572，顺序必须严格为：
 
 ```text
+actions                      29
 base_ang_vel                  3
-projected_gravity             3
 dof_pos                      29
 dof_vel                      29
-actions                      29
-pd_error                     29
-local_curr_ball_position      3
-reference_command            63
 history_actor               384
+local_curr_ball_position      3
+pd_error                     29
+projected_gravity             3
+reference_command            63
 ```
+
+训练代码按字母序拼接观测字段，不能按 YAML 列表顺序。
 
 缩放：
 
@@ -135,13 +137,15 @@ history_actor             × 1.0
 `history_actor` 为 4 帧历史，每帧 96 维：
 
 ```text
-base_ang_vel                  3
-projected_gravity             3
 actions                      29
+base_ang_vel                  3
 dof_pos                      29
 dof_vel                      29
 local_curr_ball_position      3
+projected_gravity             3
 ```
+
+历史为 4 帧、最新在前、初始全零；先构造当前观测，再更新历史。
 
 `reference_command` 为 63 维：
 

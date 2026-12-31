@@ -44,8 +44,9 @@ def main() -> None:
     parser.add_argument("--bundle", type=Path, default=REPO / "humanx")
     parser.add_argument("--config", default="deploy_config.json")
     parser.add_argument("--model", type=Path, default=REPO / "unitree_mujoco/unitree_robots/g1/scene_29dof.xml")
-    parser.add_argument("--seconds", type=float, default=2.0, help="catch-motion POLICY duration in seconds")
-    parser.add_argument("--standby-seconds", type=float, default=1.0, help="ONNX static standby at default_q before the catch motion")
+    parser.add_argument("--seconds", type=float, default=None, help="catch-motion POLICY duration; default is the reference duration")
+    parser.add_argument("--standby-seconds", type=float, default=0.0, help="PD hold at the reference first frame before POLICY")
+    parser.add_argument("--init-pose", choices=("reference", "default"), default="reference")
     parser.add_argument("--target-rate", type=float, default=2.0, help="maximum joint target slew [rad/s]")
     parser.add_argument("--policy-hz", type=float, default=100.0)
     parser.add_argument("--output", type=Path, default=REPO / "deploy_logs/humanx_sim2sim_smoke.json")
@@ -53,7 +54,7 @@ def main() -> None:
     parser.add_argument("--video-fps", type=float, default=30.0)
     args = parser.parse_args()
 
-    if args.seconds <= 0.0 or args.standby_seconds < 0.0 or args.target_rate <= 0.0 or args.policy_hz <= 0.0 or args.video_fps <= 0.0:
+    if (args.seconds is not None and args.seconds <= 0.0) or args.standby_seconds < 0.0 or args.target_rate <= 0.0 or args.policy_hz <= 0.0 or args.video_fps <= 0.0:
         raise ValueError("seconds and rates must be positive; standby-seconds must be non-negative")
 
     cfg = HumanXConfig.load(args.bundle, args.config)
@@ -64,9 +65,12 @@ def main() -> None:
     qadr, dadr, fq, fv, act = build_robot(model, cfg.joint_names)
 
     ref = runtime.reference
+    if args.seconds is None:
+        args.seconds = ref.duration
+    initial_q = ref.dof[0].copy() if args.init_pose == "reference" else cfg.default_q.copy()
     data.qpos[fq : fq + 3] = ref.root_pos[0]
     data.qpos[fq + 3 : fq + 7] = ref.root_quat_xyzw[0][[3, 0, 1, 2]]
-    data.qpos[qadr] = cfg.default_q
+    data.qpos[qadr] = initial_q
     data.qvel[:] = 0.0
     mujoco.mj_forward(model, data)
 
@@ -75,10 +79,8 @@ def main() -> None:
     if substeps < 1:
         raise ValueError("policy frequency must be <= physics frequency")
     steps = int(round((args.standby_seconds + args.seconds) / model.opt.timestep))
-    runtime.reset(cfg.default_q)
-    target_q = cfg.default_q.copy()
-    standby_command = ref.stand_command()
-    standby_ball = ref.ball_local(0.0, ref.root_pos[0], ref.root_quat_xyzw[0][[3, 0, 1, 2]])
+    runtime.reset(initial_q)
+    target_q = initial_q.copy()
     min_height = np.inf
     standby_min_height = np.inf
     motion_min_height = np.inf
@@ -119,29 +121,22 @@ def main() -> None:
                 gyro = data.qvel[fv + 3 : fv + 6].copy()
                 root_pos = data.qpos[fq : fq + 3].copy()
                 if in_standby:
-                    result = runtime.step(
-                        q,
-                        dq,
-                        gyro,
-                        quat,
-                        root_pos,
-                        0.0,
-                        ball_pos_local=standby_ball,
-                        reference_command=standby_command,
-                        previous_target_q=target_q,
-                    )
+                    target_q = initial_q.copy()
                     standby_steps += 1
                 else:
+                    if step == int(round(args.standby_seconds / model.opt.timestep)):
+                        runtime.reset(initial_q)
+                        target_q = initial_q.copy()
                     motion_time = sim_time - args.standby_seconds
                     result = runtime.step(q, dq, gyro, quat, root_pos, motion_time, previous_target_q=target_q)
+                    max_delta = args.target_rate * policy_dt
+                    target_q = np.clip(result.target_q, target_q - max_delta, target_q + max_delta)
+                    max_action = max(max_action, float(np.max(np.abs(result.action))))
+                    tracking_error_sum += float(np.mean(np.abs(target_q - q)))
+                    tracking_error_count += 1
+                    if result.abort:
+                        aborts.append(f"{result.abort} @ motion t={sim_time:.3f}s")
                     motion_steps += 1
-                max_delta = args.target_rate * policy_dt
-                target_q = np.clip(result.target_q, target_q - max_delta, target_q + max_delta)
-                max_action = max(max_action, float(np.max(np.abs(result.action))))
-                tracking_error_sum += float(np.mean(np.abs(target_q - q)))
-                tracking_error_count += 1
-                if result.abort:
-                    aborts.append(f"{result.abort} @ {'standby' if in_standby else 'motion'} t={sim_time:.3f}s")
 
             q = data.qpos[qadr]
             dq = data.qvel[dadr]
@@ -181,6 +176,7 @@ def main() -> None:
         "hand_type": cfg.hand_type,
         "seconds": args.seconds,
         "standby_seconds": args.standby_seconds,
+        "init_pose": args.init_pose,
         "target_rate_rad_s": args.target_rate,
         "reference_duration": ref.duration,
         "policy_hz": args.policy_hz,
@@ -188,7 +184,7 @@ def main() -> None:
         "standby_steps": standby_steps,
         "motion_steps": motion_steps,
         "min_pelvis_height": min_height,
-        "standby_min_pelvis_height": standby_min_height,
+        "standby_min_pelvis_height": standby_min_height if standby_steps else None,
         "motion_min_pelvis_height": motion_min_height,
         "max_tilt_rad": max_tilt,
         "max_joint_velocity_fraction": max_vel_frac,

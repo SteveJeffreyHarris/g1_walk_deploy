@@ -1,0 +1,72 @@
+{
+  "status": "passed",
+  "root_causes": [
+    "Deployment actor_obs used YAML order, but training sorts observation keys alphabetically.",
+    "Deployment history was oldest-first and back-filled; training history is newest-first and zero-initialized.",
+    "Sim2Sim started with an out-of-distribution ONNX standby at default_q instead of the reference first frame.",
+    "Default Sim2Sim duration exceeded the reference clip, so the policy was asked to continue after the training episode ended."
+  ],
+  "fixes": [
+    "Match the exact alphabetical actor observation order.",
+    "Match newest-first, zero-initialized 4-frame history semantics.",
+    "Start Sim2Sim at the reference first frame and run POLICY from motion_time=0.",
+    "Default Sim2Sim duration to the reference duration (1.58 s).",
+    "Keep standby as optional PD hold at the reference first frame, not ONNX static standby."
+  ],
+  "reports": {
+    "dex3": {
+      "status": "passed",
+      "config": "deploy_config.json",
+      "hand_type": "dex3_1_fixed_open",
+      "seconds": 1.58,
+      "standby_seconds": 0.0,
+      "init_pose": "reference",
+      "target_rate_rad_s": 2.0,
+      "reference_duration": 1.58,
+      "policy_hz": 100.0,
+      "physics_hz": 1000.0,
+      "standby_steps": 0,
+      "motion_steps": 158,
+      "min_pelvis_height": 0.5587866884246,
+      "standby_min_pelvis_height": null,
+      "motion_min_pelvis_height": 0.5587866884246,
+      "max_tilt_rad": 0.5400729398280778,
+      "max_joint_velocity_fraction": 0.25669049612903433,
+      "max_abs_action": 6.1216959953308105,
+      "max_torque_fraction": 0.7100604989732601,
+      "mean_tracking_error_rad": 0.1944774216161667,
+      "aborts": [],
+      "num_aborts": 0,
+      "video": null,
+      "note": "Scripted ball observation from the reference; body dynamics use the official G1 MJCF. Dex3 finger contact is not simulated."
+    },
+    "rubber": {
+      "status": "passed",
+      "config": "deploy_config_rubber.json",
+      "hand_type": "rubber_fixed",
+      "seconds": 1.58,
+      "standby_seconds": 0.0,
+      "init_pose": "reference",
+      "target_rate_rad_s": 2.0,
+      "reference_duration": 1.58,
+      "policy_hz": 100.0,
+      "physics_hz": 1000.0,
+      "standby_steps": 0,
+      "motion_steps": 158,
+      "min_pelvis_height": 0.5587866884246,
+      "standby_min_pelvis_height": null,
+      "motion_min_pelvis_height": 0.5587866884246,
+      "max_tilt_rad": 0.5400729398280778,
+      "max_joint_velocity_fraction": 0.25669049612903433,
+      "max_abs_action": 6.1216959953308105,
+      "max_torque_fraction": 0.7100604989732601,
+      "mean_tracking_error_rad": 0.1944774216161667,
+      "aborts": [],
+      "num_aborts": 0,
+      "video": null,
+      "note": "Scripted ball observation from the reference; body dynamics use the official G1 MJCF. Dex3 finger contact is not simulated."
+    }
+  },
+  "real_robot_policy_allowed": false,
+  "note": "Sim2Sim body dynamics pass for both hand configs. Real-robot validation is still required."
+}

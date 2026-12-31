@@ -25,10 +25,15 @@ def verify(bundle: Path, config_name: str = "deploy_config.json") -> dict:
     assert cfg.kp.shape == cfg.kd.shape == cfg.default_q.shape == (29,)
 
     actor_dims = [int(field["dim"]) for field in layout["actor_obs"]]
-    assert actor_dims == [3, 3, 29, 29, 29, 29, 3, 63, 384]
+    assert actor_dims == [29, 3, 29, 29, 384, 3, 29, 3, 63]
     assert sum(actor_dims) == 572
     history = layout["history_actor"]
     assert int(history["length"]) == 4
+    assert history["order"] == "newest_first"
+    assert history["initialization"] == "zeros"
+    assert [field["name"] for field in history["fields"]] == [
+        "actions", "base_ang_vel", "dof_pos", "dof_vel", "local_curr_ball_position", "projected_gravity"
+    ]
     assert sum(int(field["dim"]) for field in history["fields"]) == 96
     assert int(layout["reference_command"]["total_dim"]) == 63
     assert [int(x) for x in layout["reference_command"]["future_steps"]] == [0, 1, 3, 6, 10, 15, 20, 25, 30]
@@ -63,7 +68,8 @@ def verify(bundle: Path, config_name: str = "deploy_config.json") -> dict:
     assert result.abort is None
     expected_target = np.clip(cfg.default_q + cfg.action_scale * result.action, cfg.pos_lower, cfg.pos_upper)
     assert np.allclose(result.target_q, expected_target)
-    assert np.allclose(result.obs[93:122], cfg.default_q - ref.dof[0])
+    assert np.allclose(result.obs[477:506], cfg.default_q - ref.dof[0])
+    assert np.allclose(result.obs[90:474], 0.0)
     assert np.linalg.norm(ref.ball_local(0.5, ref.root_pos[0], quat_wxyz)) > 0.0
 
     return {

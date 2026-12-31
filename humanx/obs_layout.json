@@ -1,14 +1,14 @@
 {
   "actor_obs": [
     {
+      "name": "actions",
+      "dim": 29,
+      "scale": 1.0
+    },
+    {
       "name": "base_ang_vel",
       "dim": 3,
       "scale": 0.25
-    },
-    {
-      "name": "projected_gravity",
-      "dim": 3,
-      "scale": 1.0
     },
     {
       "name": "dof_pos",
@@ -21,13 +21,8 @@
       "scale": 0.05
     },
     {
-      "name": "actions",
-      "dim": 29,
-      "scale": 1.0
-    },
-    {
-      "name": "pd_error",
-      "dim": 29,
+      "name": "history_actor",
+      "dim": 384,
       "scale": 1.0
     },
     {
@@ -36,30 +31,33 @@
       "scale": 1.0
     },
     {
-      "name": "reference_command",
-      "dim": 63,
+      "name": "pd_error",
+      "dim": 29,
       "scale": 1.0
     },
     {
-      "name": "history_actor",
-      "dim": 384,
+      "name": "projected_gravity",
+      "dim": 3,
+      "scale": 1.0
+    },
+    {
+      "name": "reference_command",
+      "dim": 63,
       "scale": 1.0
     }
   ],
   "history_actor": {
     "length": 4,
+    "order": "newest_first",
+    "initialization": "zeros",
     "fields": [
-      {
-        "name": "base_ang_vel",
-        "dim": 3
-      },
-      {
-        "name": "projected_gravity",
-        "dim": 3
-      },
       {
         "name": "actions",
         "dim": 29
+      },
+      {
+        "name": "base_ang_vel",
+        "dim": 3
       },
       {
         "name": "dof_pos",
@@ -71,6 +69,10 @@
       },
       {
         "name": "local_curr_ball_position",
+        "dim": 3
+      },
+      {
+        "name": "projected_gravity",
         "dim": 3
       }
     ]

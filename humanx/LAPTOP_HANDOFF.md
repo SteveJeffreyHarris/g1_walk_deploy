@@ -22,6 +22,9 @@ git log -5 --oneline
 
 必须看到 `3892b33` 和 `2d8072d`。
 
+最新 Sim2Sim 修复还修正了观测字段顺序、历史缓存语义和默认测试时长。修复后 Dex3 与橡胶假手在完整 1.58 秒参考动作上均通过：
+`deploy_logs/humanx_sim2sim_fixed/summary.json`。
+
 ## 2. 最终模型和策略合同
 
 最终 checkpoint：
@@ -179,16 +182,18 @@ tests/
 `actor_obs` 总维度 572，顺序必须严格为：
 
 ```text
+actions                      29
 base_ang_vel                  3
-projected_gravity             3
 dof_pos                      29
 dof_vel                      29
-actions                      29
-pd_error                     29
-local_curr_ball_position      3
-reference_command            63
 history_actor               384
+local_curr_ball_position      3
+pd_error                     29
+projected_gravity             3
+reference_command            63
 ```
+
+训练代码使用 `sorted(obs_config)` 拼接，因此必须按字母序，不能按 YAML 列表顺序。
 
 缩放：
 
@@ -213,12 +218,21 @@ pd_error = target_q - measured_q
 `history_actor` 为 4 帧历史，每帧 96 维：
 
 ```text
-base_ang_vel                  3
-projected_gravity             3
 actions                      29
+base_ang_vel                  3
 dof_pos                      29
 dof_vel                      29
 local_curr_ball_position      3
+projected_gravity             3
+```
+
+历史缓冲语义：
+
+```text
+长度：4
+顺序：最新帧在前
+初始化：全零
+更新：先构造当前 obs，再把当前帧写入历史，供下一步使用
 ```
 
 `reference_command` 为 63 维：
@@ -395,8 +409,7 @@ pip install pytest
 ```bash
 python scripts/humanx/sim2sim.py \
   --config deploy_config.json \
-  --seconds 2 \
-  --output deploy_logs/humanx_sim2sim_dex3_smoke.json
+  --output deploy_logs/humanx_sim2sim_dex3.json
 ```
 
 ### 11.2 橡胶假手配置
@@ -404,8 +417,7 @@ python scripts/humanx/sim2sim.py \
 ```bash
 python scripts/humanx/sim2sim.py \
   --config deploy_config_rubber.json \
-  --seconds 2 \
-  --output deploy_logs/humanx_sim2sim_rubber_smoke.json
+  --output deploy_logs/humanx_sim2sim_rubber.json
 ```
 
 默认 MuJoCo 模型：
@@ -421,12 +433,17 @@ unitree_mujoco/unitree_robots/g1/scene_29dof.xml
 当前 Sim2Sim：
 
 - 使用官方 G1 29-DoF MJCF；
+- 默认从参考动作首帧开始；
+- 默认运行完整参考时长 `1.58s`；
+- 默认不执行 ONNX 静态待机；
 - 100Hz 策略；
 - 1kHz PD；
 - 使用参考动作中的脚本球轨迹作为 `local_curr_ball_position`；
 - 不模拟真实 D435 视觉；
 - 不使用 Dex3 精确手指网格；
 - 不模拟真实球与 Dex3 手指的接触动力学。
+
+可选 `--standby-seconds` 现在是参考首帧的纯 PD 保持，不是 ONNX 静态待机。默认值为 0。
 
 因此它主要验证：
 
@@ -449,13 +466,14 @@ max_tilt_rad 合理
 max_joint_velocity_fraction < 1.0
 ```
 
-之后应加长到完整动作长度并重复多次：
+默认已经运行完整参考时长。重复多次即可：
 
 ```bash
-python scripts/humanx/sim2sim.py \
-  --config deploy_config.json \
-  --seconds 10
+python scripts/humanx/sim2sim.py --config deploy_config.json
+python scripts/humanx/sim2sim.py --config deploy_config_rubber.json
 ```
+
+不要把 `--seconds` 设置为超过参考时长来评估策略稳定性；训练 episode 在参考结束后结束，超时运行属于分布外测试。
 
 ## 12. 第五步：D435 球观测联调
 

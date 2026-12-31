@@ -92,7 +92,6 @@ class HumanXRuntime:
             abort = abort or "non-finite action"
             action = np.zeros(self.config.num_joints, dtype=np.float64)
         target_q = self.config.default_q + self.config.action_scale * action
-        target_q = np.clip(target_q, self.config.pos_lower, self.config.pos_upper)
         self.last_action = action.copy()
         return HumanXStepResult(action=action, target_q=target_q, obs=obs, reference_command=reference_command, abort=abort)
 

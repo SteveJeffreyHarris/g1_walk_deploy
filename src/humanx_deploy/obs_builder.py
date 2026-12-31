@@ -1,30 +1,42 @@
 from __future__ import annotations
 
-from collections import deque
-
 import numpy as np
 
 from .math_utils import projected_gravity
 
 
 class HumanXObsBuilder:
+    """Build the exact model_13900 actor observation.
+
+    Training concatenates actor fields alphabetically and stores history
+    newest-first with zero initialization.  Keep this order stable.
+    """
+
     FIELD_DIMS = {
-        "base_ang_vel": 3,
-        "projected_gravity": 3,
         "actions": 29,
+        "base_ang_vel": 3,
         "dof_pos": 29,
         "dof_vel": 29,
         "local_curr_ball_position": 3,
+        "projected_gravity": 3,
     }
+    HISTORY_FIELD_ORDER = (
+        "actions",
+        "base_ang_vel",
+        "dof_pos",
+        "dof_vel",
+        "local_curr_ball_position",
+        "projected_gravity",
+    )
 
     def __init__(self, history_length: int = 4):
         if history_length != 4:
             raise ValueError("HumanX model_13900 requires history_length=4")
         self.history_length = history_length
-        self.history: deque[np.ndarray] = deque(maxlen=history_length)
+        self.history = np.zeros((history_length, 96), dtype=np.float64)
 
     def reset(self) -> None:
-        self.history.clear()
+        self.history.fill(0.0)
 
     def _frame(
         self,
@@ -37,12 +49,12 @@ class HumanXObsBuilder:
     ) -> np.ndarray:
         return np.concatenate(
             [
-                np.asarray(gyro, dtype=np.float64) * 0.25,
-                projected_gravity(quat_wxyz),
                 np.asarray(last_action, dtype=np.float64),
+                np.asarray(gyro, dtype=np.float64) * 0.25,
                 np.asarray(q, dtype=np.float64),
                 np.asarray(dq, dtype=np.float64) * 0.05,
                 np.asarray(ball_pos, dtype=np.float64),
+                projected_gravity(quat_wxyz),
             ]
         )
 
@@ -58,33 +70,30 @@ class HumanXObsBuilder:
         reference_command: np.ndarray,
     ) -> np.ndarray:
         frame = self._frame(q, dq, gyro, quat_wxyz, last_action, ball_pos)
-        if not self.history:
-            self.history.extend([frame.copy() for _ in range(self.history_length)])
-        else:
-            self.history.append(frame)
         if frame.shape != (96,):
             raise ValueError(f"invalid HumanX history frame shape: {frame.shape}")
-        hist_stack = np.stack(self.history, axis=0)
         hist_parts = []
         offset = 0
-        for name in ("base_ang_vel", "projected_gravity", "actions", "dof_pos", "dof_vel", "local_curr_ball_position"):
+        for name in self.HISTORY_FIELD_ORDER:
             dim = self.FIELD_DIMS[name]
-            hist_parts.append(hist_stack[:, offset : offset + dim].reshape(-1))
+            hist_parts.append(self.history[:, offset : offset + dim].reshape(-1))
             offset += dim
-        hist = np.concatenate(hist_parts)
+        history = np.concatenate(hist_parts)
         current = np.concatenate(
             [
+                np.asarray(last_action, dtype=np.float64),
                 np.asarray(gyro, dtype=np.float64) * 0.25,
-                projected_gravity(quat_wxyz),
                 np.asarray(q, dtype=np.float64),
                 np.asarray(dq, dtype=np.float64) * 0.05,
-                np.asarray(last_action, dtype=np.float64),
-                np.asarray(target_q, dtype=np.float64) - np.asarray(q, dtype=np.float64),
+                history,
                 np.asarray(ball_pos, dtype=np.float64),
+                np.asarray(target_q, dtype=np.float64) - np.asarray(q, dtype=np.float64),
+                projected_gravity(quat_wxyz),
                 np.asarray(reference_command, dtype=np.float64),
             ]
         )
-        obs = np.concatenate([current, hist]).astype(np.float32)
+        obs = current.astype(np.float32)
         if obs.shape != (572,):
             raise ValueError(f"invalid HumanX observation shape: {obs.shape}")
+        self.history = np.concatenate([frame[None], self.history[:-1]], axis=0)
         return obs
