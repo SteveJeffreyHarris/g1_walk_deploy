@@ -358,5 +358,9 @@
       "bytes": 26860,
       "sha256": "c825941e9192476378393d9905aa613ee331d926ed1128e3faf6ea5dcf075db9"
     }
+  },
+  "robot": {
+    "urdf": "robot/g1_29dof_dex3_open.urdf",
+    "hand_type": "dex3_1_fixed_open"
   }
 }

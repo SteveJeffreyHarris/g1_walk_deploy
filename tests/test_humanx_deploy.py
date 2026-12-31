@@ -54,3 +54,23 @@ def test_fixed_hand_pose():
     assert np.isclose(values[0], -np.pi / 3.0)
     assert np.isclose(values[7], np.pi / 3.0)
     assert all(np.isclose(values[i], 0.0) for i in range(14) if i not in (0, 7))
+
+
+def test_rubber_hand_config_and_runtime():
+    cfg = HumanXConfig.load(REPO / "humanx", "deploy_config_rubber.json")
+    assert cfg.hand_type == "rubber_fixed"
+    assert cfg.urdf_path.exists()
+    runtime = HumanXRuntime(cfg)
+    ref = runtime.reference
+    assert ref.hand_world.shape == (ref.num_frames, 2, 3)
+    assert np.all(np.isfinite(ref.hand_world))
+    result = runtime.step(
+        q=ref.dof[0],
+        dq=np.zeros(29),
+        gyro=np.zeros(3),
+        quat_wxyz=ref.root_quat_xyzw[0][[3, 0, 1, 2]],
+        root_pos=ref.root_pos[0],
+        motion_time=0.5,
+    )
+    assert result.obs.shape == (572,)
+    assert result.abort is None

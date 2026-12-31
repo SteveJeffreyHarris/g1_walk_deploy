@@ -41,13 +41,14 @@ def build_robot(model: mujoco.MjModel, joint_names: tuple[str, ...]):
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--bundle", type=Path, default=REPO / "humanx")
+    parser.add_argument("--config", default="deploy_config.json")
     parser.add_argument("--model", type=Path, default=REPO / "unitree_mujoco/unitree_robots/g1/scene_29dof.xml")
     parser.add_argument("--seconds", type=float, default=2.0)
     parser.add_argument("--policy-hz", type=float, default=100.0)
     parser.add_argument("--output", type=Path, default=REPO / "deploy_logs/humanx_sim2sim_smoke.json")
     args = parser.parse_args()
 
-    cfg = HumanXConfig.load(args.bundle)
+    cfg = HumanXConfig.load(args.bundle, args.config)
     runtime = HumanXRuntime(cfg)
     model = mujoco.MjModel.from_xml_path(str(args.model))
     model.opt.timestep = 0.001

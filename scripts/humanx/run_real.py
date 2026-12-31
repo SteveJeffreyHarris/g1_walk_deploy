@@ -61,7 +61,7 @@ class BallSocketReader:
 class HumanXRealRunner:
     def __init__(self, args):
         self.args = args
-        self.cfg = HumanXConfig.load(args.bundle)
+        self.cfg = HumanXConfig.load(args.bundle, args.config)
         self.runtime = HumanXRuntime(self.cfg)
         self.hand = Dex3FixedHand.from_config(self.cfg)
         self.bridge = gb.Bridge(
@@ -207,8 +207,12 @@ class HumanXRealRunner:
 
     def run(self):
         args = self.args
-        print("HumanX real runner. Hand command:", self.hand.as_dict(), flush=True)
-        print("The 29-DoF bridge does not command Dex3 fingers; send hand targets separately.", flush=True)
+        print(f"HumanX real runner. Hand type: {self.cfg.hand_type}", flush=True)
+        if self.cfg.hand_type != "rubber_fixed":
+            print("HumanX real runner. Hand command:", self.hand.as_dict(), flush=True)
+            print("The 29-DoF bridge does not command Dex3 fingers; send hand targets separately.", flush=True)
+        else:
+            print("Rubber hand is fixed; no finger commands are required.", flush=True)
         cmd_thread = threading.Thread(target=self.command_loop, daemon=True)
         cmd_thread.start()
         ring_cur = np.zeros(2, np.uint64)
@@ -242,6 +246,7 @@ class HumanXRealRunner:
 def parse_args():
     parser = argparse.ArgumentParser()
     parser.add_argument("--bundle", type=Path, default=REPO / "humanx")
+    parser.add_argument("--config", default="deploy_config.json")
     parser.add_argument("--iface", required=True)
     parser.add_argument("--domain", type=int, default=0)
     parser.add_argument("--policy-hz", type=float, default=100.0)

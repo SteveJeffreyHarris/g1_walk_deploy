@@ -13,13 +13,15 @@ def sha256(path):
             h.update(chunk)
     return h.hexdigest()
 
-cfg = json.loads((ROOT / 'deploy_config.json').read_text())
-for rel, meta in cfg['files'].items():
-    p = ROOT / rel
-    assert p.exists(), f'missing {rel}'
-    assert p.stat().st_size == meta['bytes'], f'size mismatch {rel}'
-    assert sha256(p) == meta['sha256'], f'hash mismatch {rel}'
+configs = [json.loads(path.read_text()) for path in sorted(ROOT.glob('deploy_config*.json'))]
+for cfg in configs:
+    for rel, meta in cfg['files'].items():
+        p = ROOT / rel
+        assert p.exists(), f'missing {rel}'
+        assert p.stat().st_size == meta['bytes'], f'size mismatch {rel}'
+        assert sha256(p) == meta['sha256'], f'hash mismatch {rel}'
 
+cfg = configs[0]
 sess = ort.InferenceSession(str(ROOT / cfg['policy']['onnx']), providers=['CPUExecutionProvider'])
 assert len(sess.get_inputs()) == 1
 assert sess.get_inputs()[0].name == 'actor_obs'

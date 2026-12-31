@@ -23,6 +23,7 @@ class HumanXConfig:
     policy_path: Path
     reference_path: Path
     urdf_path: Path
+    hand_type: str
     future_steps: tuple[int, ...]
     body_names: tuple[str, ...]
     contact_time: float
@@ -30,9 +31,9 @@ class HumanXConfig:
     right_thumb_0: float
 
     @classmethod
-    def load(cls, bundle_dir: str | Path) -> "HumanXConfig":
+    def load(cls, bundle_dir: str | Path, config_name: str = "deploy_config.json") -> "HumanXConfig":
         bundle_dir = Path(bundle_dir).resolve()
-        data = json.loads((bundle_dir / "deploy_config.json").read_text(encoding="utf-8"))
+        data = json.loads((bundle_dir / config_name).read_text(encoding="utf-8"))
         joints = data["joints"]
         policy = data["policy"]
         reference = data["reference"]
@@ -56,12 +57,13 @@ class HumanXConfig:
             control_dt=1.0 / float(timing["policy_hz"]),
             policy_path=bundle_dir / policy["onnx"],
             reference_path=bundle_dir / reference.get("motion_file_npz", reference["motion_file"]),
-            urdf_path=bundle_dir / "robot/g1_29dof_dex3_open.urdf",
+            urdf_path=bundle_dir / data["robot"]["urdf"],
+            hand_type=str(data["robot"].get("hand_type", hand.get("type", "unknown"))),
             future_steps=tuple(int(x) for x in reference["future_steps"]),
             body_names=tuple(reference["body_names"]),
             contact_time=float(reference["contact_time"]),
-            left_thumb_0=float(hand["left_thumb_0"]),
-            right_thumb_0=float(hand["right_thumb_0"]),
+            left_thumb_0=float(hand.get("left_thumb_0", 0.0)),
+            right_thumb_0=float(hand.get("right_thumb_0", 0.0)),
         )
 
     @property
