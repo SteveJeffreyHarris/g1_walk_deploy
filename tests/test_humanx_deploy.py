@@ -46,6 +46,30 @@ def test_reference_and_observation_contract():
     assert result.abort is None
 
 
+def test_history_and_standby_contract():
+    cfg = HumanXConfig.load(REPO / "humanx")
+    runtime = HumanXRuntime(cfg)
+    ref = runtime.reference
+    quat = ref.root_quat_xyzw[0][[3, 0, 1, 2]]
+    frame = runtime.obs_builder._frame(
+        ref.dof[0],
+        np.zeros(29),
+        np.zeros(3),
+        quat,
+        np.zeros(29),
+        ref.ball_local(0.0, ref.root_pos[0], quat),
+    )
+    assert frame.shape == (96,)
+    command = ref.stand_command()
+    assert command.shape == (63,)
+    assert np.all(np.isfinite(command))
+    runtime.reset(cfg.default_q)
+    np.testing.assert_allclose(
+        cfg.default_q + cfg.action_scale * runtime.last_action,
+        cfg.default_q,
+    )
+
+
 def test_fixed_hand_pose():
     cfg = HumanXConfig.load(REPO / "humanx")
     hand = Dex3FixedHand.from_config(cfg)

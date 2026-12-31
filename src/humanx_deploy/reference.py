@@ -54,6 +54,23 @@ class CatchReference:
         i0, i1, blend = self._frame_blend(t)
         return (1.0 - blend) * self.obj_pos[i0] + blend * self.obj_pos[i1]
 
+    def stand_command(self, root_pos: np.ndarray | None = None, root_quat_wxyz: np.ndarray | None = None) -> np.ndarray:
+        root_pos = self.root_pos[0] if root_pos is None else np.asarray(root_pos, dtype=np.float64)
+        root_quat_xyzw = self.root_quat_xyzw[0] if root_quat_wxyz is None else np.asarray(root_quat_wxyz, dtype=np.float64)[[1, 2, 3, 0]]
+        transforms = self.fk.compute(
+            root_pos,
+            root_quat_xyzw,
+            self.config.default_q,
+            self.config.joint_names,
+        )
+        hands = []
+        for wrist_name in ("left_wrist_yaw_link", "right_wrist_yaw_link"):
+            hands.append((transforms[wrist_name] @ np.array([0.165, 0.0, 0.0, 1.0]))[:3])
+        local = world_to_heading_local(np.asarray(hands), root_pos, root_quat_xyzw[[3, 0, 1, 2]])
+        positions = np.repeat(local.reshape(1, -1), len(self.config.future_steps), axis=0).reshape(-1)
+        contacts = np.zeros(len(self.config.future_steps), dtype=np.float64)
+        return np.concatenate([positions, contacts])
+
     def command(self, motion_time: float, root_pos: np.ndarray, root_quat_wxyz: np.ndarray) -> np.ndarray:
         future_times = [motion_time + step * self.config.control_dt for step in self.config.future_steps]
         hands = np.stack([self.sample_hands(t) for t in future_times], axis=0)

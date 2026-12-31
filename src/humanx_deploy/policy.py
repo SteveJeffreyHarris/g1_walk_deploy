@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from .config import HumanXConfig
+from .math_utils import projected_gravity
 from .obs_builder import HumanXObsBuilder
 from .reference import CatchReference
 
@@ -51,9 +52,13 @@ class HumanXRuntime:
         self.max_vel_frac = 0.8
         self.max_tilt_rad = np.radians(60.0)
 
-    def reset(self) -> None:
+    def reset(self, initial_target_q: np.ndarray | None = None) -> None:
         self.obs_builder.reset()
-        self.last_action.fill(0.0)
+        if initial_target_q is None:
+            self.last_action.fill(0.0)
+        else:
+            target = np.asarray(initial_target_q, dtype=np.float64).reshape(self.config.num_joints)
+            self.last_action = (target - self.config.default_q) / self.config.action_scale
 
     def step(
         self,
@@ -64,6 +69,8 @@ class HumanXRuntime:
         root_pos: np.ndarray,
         motion_time: float,
         ball_pos_local: np.ndarray | None = None,
+        reference_command: np.ndarray | None = None,
+        previous_target_q: np.ndarray | None = None,
     ) -> HumanXStepResult:
         q = np.asarray(q, dtype=np.float64)
         dq = np.asarray(dq, dtype=np.float64)
@@ -72,8 +79,12 @@ class HumanXRuntime:
         root_pos = np.asarray(root_pos, dtype=np.float64)
         if ball_pos_local is None:
             ball_pos_local = self.reference.ball_local(motion_time, root_pos, quat_wxyz)
-        reference_command = self.reference.command(motion_time, root_pos, quat_wxyz)
-        previous_target = self.config.default_q + self.config.action_scale * self.last_action
+        if reference_command is None:
+            reference_command = self.reference.command(motion_time, root_pos, quat_wxyz)
+        if previous_target_q is None:
+            previous_target = self.config.default_q + self.config.action_scale * self.last_action
+        else:
+            previous_target = np.asarray(previous_target_q, dtype=np.float64).reshape(self.config.num_joints)
         obs = self.obs_builder.build(q, dq, gyro, quat_wxyz, self.last_action, previous_target, ball_pos_local, reference_command)
         action = self.policy(obs)
         abort = self._check(q, dq, gyro, quat_wxyz, action)
@@ -81,6 +92,7 @@ class HumanXRuntime:
             abort = abort or "non-finite action"
             action = np.zeros(self.config.num_joints, dtype=np.float64)
         target_q = self.config.default_q + self.config.action_scale * action
+        target_q = np.clip(target_q, self.config.pos_lower, self.config.pos_upper)
         self.last_action = action.copy()
         return HumanXStepResult(action=action, target_q=target_q, obs=obs, reference_command=reference_command, abort=abort)
 
@@ -89,6 +101,10 @@ class HumanXRuntime:
             return "non-finite state or action"
         if abs(np.linalg.norm(quat_wxyz) - 1.0) > 0.05:
             return "bad IMU quaternion norm"
+        gravity = projected_gravity(quat_wxyz / np.linalg.norm(quat_wxyz))
+        tilt = float(np.arccos(np.clip(-gravity[2], -1.0, 1.0)))
+        if tilt > self.max_tilt_rad:
+            return f"pelvis tilt {np.degrees(tilt):.1f} deg"
         if np.max(np.abs(action)) > self.max_abs_action:
             return f"action magnitude {np.max(np.abs(action)):.1f}"
         over = np.abs(dq) > self.max_vel_frac * self.config.vel_limit

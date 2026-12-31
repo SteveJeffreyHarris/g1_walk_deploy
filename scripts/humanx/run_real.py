@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import os
 import signal
 import socket
 import sys
@@ -15,12 +17,13 @@ import numpy as np
 REPO = Path(__file__).resolve().parents[2]
 BRIDGE_DIR = REPO / "scripts/deploy/bridge"
 sys.path.insert(0, str(REPO / "src"))
+sys.path.insert(0, str(BRIDGE_DIR.parent))
 sys.path.insert(0, str(BRIDGE_DIR))
 
 import g1_bridge_io as gb  # noqa: E402
 import g1_common as gc  # noqa: E402
-from humanx_deploy import Dex3FixedHand, HumanXConfig, HumanXRuntime  # noqa: E402
-from humanx_deploy.math_utils import projected_gravity  # noqa: E402
+from humanx_deploy import Dex3HandCommander, HumanXConfig, HumanXRuntime  # noqa: E402
+from humanx_deploy.math_utils import projected_gravity, quat_xyzw_to_matrix  # noqa: E402
 
 N = 29
 DAMP_KD = 3.0
@@ -33,6 +36,7 @@ COMBOS = {
 
 class BallSocketReader:
     def __init__(self, path: str):
+        self.path = path
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
         self.sock.setblocking(False)
         try:
@@ -41,22 +45,33 @@ class BallSocketReader:
             self.sock.close()
             raise
 
-    def latest(self) -> np.ndarray | None:
-        try:
-            data = self.sock.recv(65536)
-        except BlockingIOError:
-            return None
-        try:
-            payload = json.loads(data)
-            if not payload.get("valid", False):
-                return None
-            pos = np.asarray(payload["local_curr_ball_position"], dtype=np.float64)
-            return pos if pos.shape == (3,) and np.all(np.isfinite(pos)) else None
-        except Exception:
-            return None
+    def latest(self) -> tuple[np.ndarray, float] | None:
+        latest: tuple[np.ndarray, float] | None = None
+        while True:
+            try:
+                data = self.sock.recv(65536)
+            except BlockingIOError:
+                break
+            try:
+                payload = json.loads(data)
+                if not payload.get("valid", False):
+                    latest = None
+                    continue
+                pos = np.asarray(payload["local_curr_ball_position"], dtype=np.float64)
+                if pos.shape == (3,) and np.all(np.isfinite(pos)):
+                    latest = (pos, time.monotonic())
+                else:
+                    latest = None
+            except Exception:
+                latest = None
+        return latest
 
     def close(self) -> None:
         self.sock.close()
+        try:
+            Path(self.path).unlink()
+        except FileNotFoundError:
+            pass
 
 
 class HumanXRealRunner:
@@ -64,12 +79,19 @@ class HumanXRealRunner:
         self.args = args
         self.cfg = HumanXConfig.load(args.bundle, args.config)
         self.runtime = HumanXRuntime(self.cfg)
-        self.hand = Dex3FixedHand.from_config(self.cfg)
+        self.ref = self.runtime.reference
+        self.stand_q = self.cfg.default_q.copy()
+        self.base_pos = self.ref.root_pos[0] + np.array([args.base_x, args.base_y, args.base_z], dtype=np.float64)
+        ref_rot = quat_xyzw_to_matrix(self.ref.root_quat_xyzw[0])
+        ref_yaw = math.atan2(ref_rot[1, 0], ref_rot[0, 0])
+        yaw = ref_yaw + math.radians(args.base_yaw)
+        self.base_quat_wxyz = np.array([math.cos(yaw / 2.0), 0.0, 0.0, math.sin(yaw / 2.0)])
+        self.stand_command = self.ref.stand_command(self.base_pos, self.base_quat_wxyz)
         self.bridge = gb.Bridge(
             domain=args.domain,
             iface=args.iface,
             crc=True,
-            hz=500.0,
+            hz=args.cmd_hz,
             wd_ms=200.0,
             damp_kd=DAMP_KD,
             log_path=args.log_dir / "bridge.log",
@@ -79,7 +101,7 @@ class HumanXRealRunner:
         self.state_t = time.monotonic()
         self.stop = threading.Event()
         self.cmd_lock = threading.Lock()
-        self.cmd_q = np.zeros(N)
+        self.cmd_q = self.stand_q.copy()
         self.cmd_kp = np.zeros(N)
         self.cmd_kd = np.full(N, DAMP_KD)
         self.cmd_mode = bytes([1] * N + [0] * (gb.NM - N))
@@ -93,19 +115,30 @@ class HumanXRealRunner:
         self.align_start_t = 0.0
         self.motion_start_t = 0.0
         self.ball_reader = BallSocketReader(args.ball_socket) if args.ball_socket and not args.scripted_ball else None
+        self.hand = None
+        self.last_hand_send = 0.0
+        self.rec = {k: [] for k in ("t", "state", "motion_time", "q", "dq", "action", "target_q", "temp", "ball")}
+        self.events: list[dict] = []
+        self.t0 = time.monotonic()
 
-    def set_state(self, state: str):
+    def event(self, level: str, message: str) -> None:
+        item = {"t": time.monotonic() - self.t0, "level": level, "message": message}
+        self.events.append(item)
+        print(f"[{item['t']:8.3f}] {level}: {message}", flush=True)
+
+    def set_state(self, state: str) -> None:
         self.state = state
         self.state_t = time.monotonic()
-        print(f"[{time.strftime('%F %T')}] STATE {state}", flush=True)
+        self.event("STATE", state)
 
-    def damp(self, reason: str):
+    def damp(self, reason: str) -> None:
         with self.cmd_lock:
-            self.cmd_q = np.zeros(N)
             self.cmd_kp = np.zeros(N)
             self.cmd_kd = np.full(N, DAMP_KD)
+        if self.hand is not None:
+            self.hand.send_damp()
         self.set_state("DAMP")
-        print(f"DAMP: {reason}", flush=True)
+        self.event("DAMP", reason)
 
     def read_state(self):
         if not self.bridge.read_snap(self.snap) or self.snap["n_rx"][0] == 0:
@@ -117,28 +150,47 @@ class HumanXRealRunner:
             self.mode_machine = state.mode_machine
         return state
 
-    def command_loop(self):
-        period = 1.0 / 500.0
+    def send_command(self, now: bool = False) -> None:
+        with self.cmd_lock:
+            q, kp, kd = self.cmd_q.copy(), self.cmd_kp.copy(), self.cmd_kd.copy()
+        z = np.zeros(gb.NM - N)
+        ok = self.bridge.send(
+            np.concatenate((q, z)),
+            np.concatenate((kp, z)),
+            np.concatenate((kd, z)),
+            self.cmd_mode,
+            self.mode_machine,
+            gb.CMD_NOW if now else 0,
+        )
+        if not ok:
+            self.damp("bridge command write failed")
+
+    def command_loop(self) -> None:
+        period = 1.0 / self.args.cmd_hz
         next_tick = time.monotonic()
         while not self.stop.is_set():
-            with self.cmd_lock:
-                q, kp, kd = self.cmd_q.copy(), self.cmd_kp.copy(), self.cmd_kd.copy()
-            z = np.zeros(gb.NM - N)
-            ok = self.bridge.send(
-                np.concatenate((q, z)),
-                np.concatenate((kp, z)),
-                np.concatenate((kd, z)),
-                self.cmd_mode,
-                self.mode_machine,
-                gb.CMD_NOW,
-            )
-            if not ok:
-                self.damp("bridge command write failed")
-                break
+            self.send_command(now=False)
             next_tick += period
             time.sleep(max(0.0, next_tick - time.monotonic()))
 
-    def update(self, state: gc.G1State):
+    @staticmethod
+    def _slew(target: np.ndarray, previous: np.ndarray, max_delta: float) -> np.ndarray:
+        return np.clip(target, previous - max_delta, previous + max_delta)
+
+    def _ball(self, motion_time: float) -> np.ndarray | None:
+        if self.args.scripted_ball:
+            return self.ref.ball_local(motion_time, self.base_pos, self.base_quat_wxyz)
+        if self.ball_reader is None:
+            return None
+        latest = self.ball_reader.latest()
+        if latest is None:
+            return None
+        pos, timestamp = latest
+        if time.monotonic() - timestamp > self.args.ball_max_age:
+            return None
+        return pos
+
+    def update(self, state: gc.G1State) -> None:
         now = time.monotonic()
         for name, _t in self.pending:
             if name == "damp":
@@ -147,12 +199,28 @@ class HumanXRealRunner:
             if name == "align" and self.state == "DAMP":
                 self.align_start_q = state.q.copy()
                 self.align_start_t = now
-                self.runtime.reset()
+                self.runtime.reset(self.stand_q)
                 self.set_state("ALIGN")
                 return
             if name == "start" and self.state == "HOLD":
+                if self.args.no_policy:
+                    self.event("REFUSED", "R1+X: --no-policy")
+                    return
+                if not self.args.allow_unvalidated_policy:
+                    self.event("REFUSED", "R1+X: Sim2Sim has not passed; use --allow-unvalidated-policy only after explicit risk acceptance")
+                    return
+                if now - self.state_t < self.args.hold_min_s:
+                    self.event("REFUSED", f"R1+X: HOLD only {now - self.state_t:.2f}s")
+                    return
+                ball = self._ball(0.0)
+                if ball is None:
+                    self.event("REFUSED", "R1+X: no valid fresh ball observation")
+                    return
+                if self.hand is not None and not self.hand.ready():
+                    self.event("REFUSED", "R1+X: Dex3 hand is not at the ready pose")
+                    return
                 self.motion_start_t = now
-                self.runtime.reset()
+                self.runtime.reset(self.stand_q)
                 self.set_state("POLICY")
                 return
         self.pending.clear()
@@ -160,7 +228,7 @@ class HumanXRealRunner:
         if self.last_state_age > 0.2:
             self.damp("stale lowstate")
             return
-        if not np.all(np.isfinite(state.q)) or not np.all(np.isfinite(state.dq)):
+        if not all(np.all(np.isfinite(x)) for x in (state.q, state.dq, state.gyro, state.quat)):
             self.damp("non-finite lowstate")
             return
         if self.mode_machine and state.mode_machine != self.mode_machine:
@@ -169,14 +237,24 @@ class HumanXRealRunner:
         if float(np.max(state.temp)) > self.args.max_temp:
             self.damp(f"motor temperature {np.max(state.temp):.1f} C")
             return
+        if np.any(state.motorstate & 0xFFFFFFFF):
+            self.damp(f"motor error word 0x{int(np.max(state.motorstate)):x}")
+            return
         tilt = float(np.arccos(np.clip(-projected_gravity(state.quat)[2], -1.0, 1.0)))
-        if tilt > np.radians(60.0):
-            self.damp(f"pelvis tilt {np.degrees(tilt):.1f} deg")
+        if tilt > math.radians(self.args.max_tilt_deg):
+            self.damp(f"pelvis tilt {math.degrees(tilt):.1f} deg")
+            return
+
+        if self.state == "DAMP":
+            with self.cmd_lock:
+                self.cmd_kp = np.zeros(N)
+                self.cmd_kd = np.full(N, DAMP_KD)
             return
 
         if self.state == "ALIGN":
             s = 0.5 - 0.5 * np.cos(np.pi * np.clip((now - self.align_start_t) / self.args.align_seconds, 0.0, 1.0))
-            target = self.align_start_q + s * (self.runtime.reference.dof[0] - self.align_start_q)
+            target = self.align_start_q + s * (self.stand_q - self.align_start_q)
+            target = self._slew(target, self.cmd_q, self.args.target_rate / self.args.policy_hz)
             with self.cmd_lock:
                 self.cmd_q, self.cmd_kp, self.cmd_kd = target, self.cfg.kp, self.cfg.kd
             if now - self.align_start_t >= self.args.align_seconds:
@@ -185,42 +263,68 @@ class HumanXRealRunner:
 
         if self.state == "HOLD":
             with self.cmd_lock:
-                self.cmd_q, self.cmd_kp, self.cmd_kd = self.runtime.reference.dof[0], self.cfg.kp, self.cfg.kd
+                self.cmd_q, self.cmd_kp, self.cmd_kd = self.stand_q.copy(), self.cfg.kp, self.cfg.kd
+            if self.hand is not None and now - self.last_hand_send > 0.1:
+                self.hand.send_ready()
+                self.last_hand_send = now
             return
 
         if self.state == "POLICY":
             motion_time = now - self.motion_start_t
-            ball = self.ball_reader.latest() if self.ball_reader else None
-            if self.args.scripted_ball:
-                ball = None
-            if ball is None and not self.args.scripted_ball:
-                self.damp("no valid ball observation")
+            ball = self._ball(motion_time)
+            if ball is None:
+                self.damp("no valid fresh ball observation")
                 return
             result = self.runtime.step(
                 state.q,
                 state.dq,
                 state.gyro,
                 state.quat,
-                self.runtime.reference.root_pos[0],
+                self.base_pos,
                 motion_time,
                 ball_pos_local=ball,
+                previous_target_q=self.cmd_q,
             )
             if result.abort:
                 self.damp(result.abort)
                 return
+            target = self._slew(result.target_q, self.cmd_q, self.args.target_rate / self.args.policy_hz)
             with self.cmd_lock:
-                self.cmd_q, self.cmd_kp, self.cmd_kd = result.target_q, self.cfg.kp, self.cfg.kd
-            if motion_time > self.runtime.reference.duration:
+                self.cmd_q, self.cmd_kp, self.cmd_kd = target, self.cfg.kp, self.cfg.kd
+            self.send_command(now=True)
+            if motion_time > self.ref.duration:
                 self.damp("reference finished")
 
-    def run(self):
+    def _record(self, state: gc.G1State, motion_time: float, action=None, target=None, ball=None) -> None:
+        self.rec["t"].append(time.monotonic() - self.t0)
+        self.rec["state"].append(self.state)
+        self.rec["motion_time"].append(motion_time)
+        self.rec["q"].append(state.q.copy())
+        self.rec["dq"].append(state.dq.copy())
+        self.rec["action"].append(np.zeros(N) if action is None else np.asarray(action).copy())
+        self.rec["target_q"].append(self.cmd_q.copy() if target is None else np.asarray(target).copy())
+        self.rec["temp"].append(state.temp.astype(np.float32).copy())
+        self.rec["ball"].append(np.zeros(3) if ball is None else np.asarray(ball).copy())
+
+    def save(self) -> None:
+        stamp = time.strftime("%Y%m%d_%H%M%S", time.localtime())
+        path = self.args.log_dir / f"humanx_{stamp}.npz"
+        arrays = {k: np.asarray(v) for k, v in self.rec.items() if len(v)}
+        meta = {"args": {k: str(v) for k, v in vars(self.args).items()}, "events": self.events, "hand_type": self.cfg.hand_type}
+        np.savez_compressed(path, **arrays, meta=json.dumps(meta))
+        print(f"[log] {path}", flush=True)
+
+    def run(self) -> None:
         args = self.args
         print(f"HumanX real runner. Hand type: {self.cfg.hand_type}", flush=True)
-        if self.cfg.hand_type != "rubber_fixed":
-            print("HumanX real runner. Hand command:", self.hand.as_dict(), flush=True)
-            print("The 29-DoF bridge does not command Dex3 fingers; send hand targets separately.", flush=True)
-        else:
-            print("Rubber hand is fixed; no finger commands are required.", flush=True)
+        print(f"Base position offset: {args.base_x}, {args.base_y}, {args.base_z}; yaw offset: {args.base_yaw} deg", flush=True)
+        print(f"Command rate: {args.cmd_hz:.0f} Hz; policy rate: {args.policy_hz:.0f} Hz; target slew: {args.target_rate:.1f} rad/s", flush=True)
+        print("POLICY is locked until Sim2Sim passes or --allow-unvalidated-policy is explicitly supplied.", flush=True)
+        self.hand = Dex3HandCommander(self.cfg, domain=args.domain, iface=args.iface)
+        if self.hand.enabled:
+            self.hand.send_ready()
+            print("Dex3 ready command sent; hand state must confirm before POLICY.", flush=True)
+
         deadline = time.monotonic() + 5.0
         state = None
         while time.monotonic() < deadline and state is None:
@@ -234,8 +338,25 @@ class HumanXRealRunner:
         if self.mode_machine != args.expected_mode_machine:
             self.bridge.quit()
             raise SystemExit(f"mode_machine={self.mode_machine}, expected {args.expected_mode_machine}")
+
+        watcher = gb.BridgeWatcher(self.bridge)
+        if not watcher.wait_ready(5.0):
+            self.bridge.quit()
+            raise SystemExit("rt/lowcmd watcher did not start")
+        n0 = watcher.count
+        time.sleep(1.0)
+        if watcher.count - n0 > 10:
+            self.bridge.quit()
+            raise SystemExit("foreign rt/lowcmd publisher detected; release the Unitree motion service and retry")
+        watcher.close()
+
+        ans = input("Robot on hoist / area clear / L2+B tested? Type 'yes' to start DAMP/ALIGN/HOLD: ")
+        if ans.strip() != "yes":
+            self.bridge.quit()
+            raise SystemExit("not confirmed")
+
         self.accept_buttons = True
-        cmd_thread = threading.Thread(target=self.command_loop, daemon=True)
+        cmd_thread = threading.Thread(target=self.command_loop, name="humanx_lowcmd", daemon=True)
         cmd_thread.start()
         ring_cur = np.zeros(2, np.uint64)
         ring = np.zeros(gb.RING, gb.RING_DTYPE)
@@ -250,7 +371,9 @@ class HumanXRealRunner:
                         fired = self.combo.update(int(event["keys"]), float(event["t"]))
                         if fired and self.accept_buttons:
                             self.pending.extend((name, float(event["t"])) for name in fired)
+                    motion_time = time.monotonic() - self.motion_start_t if self.state == "POLICY" else 0.0
                     self.update(state)
+                    self._record(state, motion_time)
                 next_tick += period
                 time.sleep(max(0.0, next_tick - time.monotonic()))
         except KeyboardInterrupt:
@@ -263,9 +386,10 @@ class HumanXRealRunner:
             if self.ball_reader:
                 self.ball_reader.close()
             self.bridge.quit()
+            self.save()
 
 
-def parse_args():
+def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--bundle", type=Path, default=REPO / "humanx")
     parser.add_argument("--config", default="deploy_config.json")
@@ -273,15 +397,29 @@ def parse_args():
     parser.add_argument("--domain", type=int, default=0)
     parser.add_argument("--expected-mode-machine", type=int, default=5)
     parser.add_argument("--policy-hz", type=float, default=100.0)
+    parser.add_argument("--cmd-hz", type=float, default=1000.0)
     parser.add_argument("--align-seconds", type=float, default=3.0)
+    parser.add_argument("--hold-min-s", type=float, default=1.0)
+    parser.add_argument("--target-rate", type=float, default=2.0)
     parser.add_argument("--max-temp", type=float, default=75.0)
+    parser.add_argument("--max-tilt-deg", type=float, default=60.0)
+    parser.add_argument("--base-x", type=float, default=0.0)
+    parser.add_argument("--base-y", type=float, default=0.0)
+    parser.add_argument("--base-z", type=float, default=0.0)
+    parser.add_argument("--base-yaw", type=float, default=0.0)
     parser.add_argument("--ball-socket", default="/tmp/g1_humanx_ball_obs.sock")
+    parser.add_argument("--ball-max-age", type=float, default=0.2)
     parser.add_argument("--scripted-ball", action="store_true")
+    parser.add_argument("--no-policy", action="store_true")
+    parser.add_argument("--allow-unvalidated-policy", action="store_true")
+    parser.add_argument("--allow-ssh", action="store_true")
     parser.add_argument("--log-dir", type=Path, default=REPO / "deploy_logs/humanx_real")
     return parser.parse_args()
 
 
 if __name__ == "__main__":
     args = parse_args()
+    if args.domain == 0 and (os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY")) and not args.allow_ssh:
+        raise SystemExit("REFUSED: run on the local console; SSH/Wi-Fi loss must not take down the controller")
     args.log_dir.mkdir(parents=True, exist_ok=True)
     HumanXRealRunner(args).run()

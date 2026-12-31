@@ -33,17 +33,15 @@ class HumanXObsBuilder:
         gyro: np.ndarray,
         quat_wxyz: np.ndarray,
         last_action: np.ndarray,
-        target_q: np.ndarray,
         ball_pos: np.ndarray,
     ) -> np.ndarray:
         return np.concatenate(
             [
                 np.asarray(gyro, dtype=np.float64) * 0.25,
                 projected_gravity(quat_wxyz),
+                np.asarray(last_action, dtype=np.float64),
                 np.asarray(q, dtype=np.float64),
                 np.asarray(dq, dtype=np.float64) * 0.05,
-                np.asarray(last_action, dtype=np.float64),
-                np.asarray(target_q, dtype=np.float64) - np.asarray(q, dtype=np.float64),
                 np.asarray(ball_pos, dtype=np.float64),
             ]
         )
@@ -59,18 +57,21 @@ class HumanXObsBuilder:
         ball_pos: np.ndarray,
         reference_command: np.ndarray,
     ) -> np.ndarray:
-        frame = self._frame(q, dq, gyro, quat_wxyz, last_action, target_q, ball_pos)
+        frame = self._frame(q, dq, gyro, quat_wxyz, last_action, ball_pos)
         if not self.history:
             self.history.extend([frame.copy() for _ in range(self.history_length)])
         else:
             self.history.append(frame)
-        hist = np.stack(self.history, axis=0)
-        parts = []
+        if frame.shape != (96,):
+            raise ValueError(f"invalid HumanX history frame shape: {frame.shape}")
+        hist_stack = np.stack(self.history, axis=0)
+        hist_parts = []
         offset = 0
         for name in ("base_ang_vel", "projected_gravity", "actions", "dof_pos", "dof_vel", "local_curr_ball_position"):
             dim = self.FIELD_DIMS[name]
-            parts.append(hist[:, offset : offset + dim].reshape(-1))
+            hist_parts.append(hist_stack[:, offset : offset + dim].reshape(-1))
             offset += dim
+        hist = np.concatenate(hist_parts)
         current = np.concatenate(
             [
                 np.asarray(gyro, dtype=np.float64) * 0.25,
@@ -83,7 +84,7 @@ class HumanXObsBuilder:
                 np.asarray(reference_command, dtype=np.float64),
             ]
         )
-        obs = np.concatenate([current, *parts]).astype(np.float32)
+        obs = np.concatenate([current, hist]).astype(np.float32)
         if obs.shape != (572,):
             raise ValueError(f"invalid HumanX observation shape: {obs.shape}")
         return obs
