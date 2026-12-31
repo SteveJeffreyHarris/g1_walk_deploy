@@ -2,6 +2,9 @@ numpy
 onnxruntime
 mujoco
 opencv-python
+pyrealsense2
+matplotlib
+Pillow
 pygame
 cyclonedds==0.10.2
 -e ./unitree_sdk2_python

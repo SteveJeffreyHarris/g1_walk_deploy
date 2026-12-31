@@ -1,0 +1,13 @@
+{
+  "sample_rate_hz": 30.0,
+  "latency_mean_ms": 40.0,
+  "latency_std_ms": 10.0,
+  "latency_max_ms": 100.0,
+  "position_std_m": 0.02,
+  "velocity_std_mps": 0.15,
+  "dropout_prob": 0.04,
+  "dropout_duration_mean_s": 0.06,
+  "base_position_std_m": 0.008,
+  "base_yaw_std_deg": 0.8,
+  "seed": 0
+}

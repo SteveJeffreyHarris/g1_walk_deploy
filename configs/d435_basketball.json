@@ -1,0 +1,68 @@
+{
+  "calibration_path": "configs/d435_calibration.json",
+  "socket_path": "/tmp/g1_ball_state.sock",
+  "frame_id": "camera_color_optical_frame",
+  "camera": {
+    "serial_number": null,
+    "color_width": 640,
+    "color_height": 480,
+    "color_fps": 30,
+    "depth_width": 640,
+    "depth_height": 480,
+    "depth_fps": 30,
+    "align_depth_to_color": true,
+    "enable_emitter": true,
+    "timeout_ms": 5000,
+    "color_auto_exposure": true,
+    "color_exposure_us": 100,
+    "color_gain": 16.0,
+    "color_auto_white_balance": true,
+    "color_white_balance": 4600
+  },
+  "detector": {
+    "sport": "basketball",
+    "hsv_ranges": [
+      [[0, 30, 15], [32, 255, 255]],
+      [[160, 30, 15], [179, 255, 255]]
+    ],
+    "min_area_px": 300.0,
+    "max_area_fraction": 0.25,
+    "min_radius_px": 8.0,
+    "max_radius_px": 400.0,
+    "min_circularity": 0.38,
+    "min_extent": 0.38,
+    "morph_kernel": 5,
+    "blur_kernel": 5,
+    "max_detections": 8
+  },
+  "localizer": {
+    "min_depth_m": 0.25,
+    "max_depth_m": 3.5,
+    "roi_scale": 1.6,
+    "min_valid_pixels": 3,
+    "center_fraction": 0.55,
+    "max_depth_spread_ratio": 0.45,
+    "correct_radius": true
+  },
+  "tracker": {
+    "process_accel_std": 2.0,
+    "measurement_std_m": 0.025,
+    "gate_chi2": 18.0,
+    "tentative_hits": 2,
+    "lost_timeout_s": 0.35,
+    "max_speed_mps": 35.0,
+    "initial_covariance_pos": 0.04,
+    "initial_covariance_vel": 1.0
+  },
+  "humanx": {
+    "max_age_s": 0.15,
+    "min_confidence": 0.35,
+    "prediction_horizon_s": 0.05,
+    "max_speed_mps": 35.0,
+    "require_confirmed": true
+  },
+  "use_tracking_roi": true,
+  "tracking_roi_margin_px": 140,
+  "display": false,
+  "publish": true
+}
