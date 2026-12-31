@@ -20,6 +20,7 @@ sys.path.insert(0, str(BRIDGE_DIR))
 import g1_bridge_io as gb  # noqa: E402
 import g1_common as gc  # noqa: E402
 from humanx_deploy import Dex3FixedHand, HumanXConfig, HumanXRuntime  # noqa: E402
+from humanx_deploy.math_utils import projected_gravity  # noqa: E402
 
 N = 29
 DAMP_KD = 3.0
@@ -91,7 +92,7 @@ class HumanXRealRunner:
         self.align_start_q = None
         self.align_start_t = 0.0
         self.motion_start_t = 0.0
-        self.ball_reader = BallSocketReader(args.ball_socket) if args.ball_socket else None
+        self.ball_reader = BallSocketReader(args.ball_socket) if args.ball_socket and not args.scripted_ball else None
 
     def set_state(self, state: str):
         self.state = state
@@ -162,8 +163,15 @@ class HumanXRealRunner:
         if not np.all(np.isfinite(state.q)) or not np.all(np.isfinite(state.dq)):
             self.damp("non-finite lowstate")
             return
+        if self.mode_machine and state.mode_machine != self.mode_machine:
+            self.damp(f"mode_machine changed {self.mode_machine} -> {state.mode_machine}")
+            return
         if float(np.max(state.temp)) > self.args.max_temp:
             self.damp(f"motor temperature {np.max(state.temp):.1f} C")
+            return
+        tilt = float(np.arccos(np.clip(-projected_gravity(state.quat)[2], -1.0, 1.0)))
+        if tilt > np.radians(60.0):
+            self.damp(f"pelvis tilt {np.degrees(tilt):.1f} deg")
             return
 
         if self.state == "ALIGN":
@@ -213,6 +221,20 @@ class HumanXRealRunner:
             print("The 29-DoF bridge does not command Dex3 fingers; send hand targets separately.", flush=True)
         else:
             print("Rubber hand is fixed; no finger commands are required.", flush=True)
+        deadline = time.monotonic() + 5.0
+        state = None
+        while time.monotonic() < deadline and state is None:
+            state = self.read_state()
+            if state is None:
+                time.sleep(0.01)
+        if state is None:
+            self.bridge.quit()
+            raise SystemExit("no G1 lowstate received within 5 s")
+        self.mode_machine = state.mode_machine
+        if self.mode_machine != args.expected_mode_machine:
+            self.bridge.quit()
+            raise SystemExit(f"mode_machine={self.mode_machine}, expected {args.expected_mode_machine}")
+        self.accept_buttons = True
         cmd_thread = threading.Thread(target=self.command_loop, daemon=True)
         cmd_thread.start()
         ring_cur = np.zeros(2, np.uint64)
@@ -249,6 +271,7 @@ def parse_args():
     parser.add_argument("--config", default="deploy_config.json")
     parser.add_argument("--iface", required=True)
     parser.add_argument("--domain", type=int, default=0)
+    parser.add_argument("--expected-mode-machine", type=int, default=5)
     parser.add_argument("--policy-hz", type=float, default=100.0)
     parser.add_argument("--align-seconds", type=float, default=3.0)
     parser.add_argument("--max-temp", type=float, default=75.0)
