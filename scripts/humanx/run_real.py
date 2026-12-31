@@ -22,8 +22,8 @@ sys.path.insert(0, str(BRIDGE_DIR))
 
 import g1_bridge_io as gb  # noqa: E402
 import g1_common as gc  # noqa: E402
-from humanx_deploy import Dex3HandCommander, HumanXConfig, HumanXRuntime  # noqa: E402
-from humanx_deploy.math_utils import projected_gravity, quat_xyzw_to_matrix  # noqa: E402
+from humanx_deploy import Dex3HandCommander, DynamicCatchClock, HumanXConfig, HumanXRuntime  # noqa: E402
+from humanx_deploy.math_utils import heading_matrix, projected_gravity, quat_xyzw_to_matrix, world_to_heading_local  # noqa: E402
 
 N = 29
 DAMP_KD = 3.0
@@ -87,6 +87,13 @@ class HumanXRealRunner:
         yaw = ref_yaw + math.radians(args.base_yaw)
         self.base_quat_wxyz = np.array([math.cos(yaw / 2.0), 0.0, 0.0, math.sin(yaw / 2.0)])
         self.stand_command = self.ref.stand_command(self.base_pos, self.base_quat_wxyz)
+        self.dynamic_clock = DynamicCatchClock(self.ref, catch_radius=args.ttc_radius)
+        ref_catch_local = world_to_heading_local(
+            self.dynamic_clock.catch_center,
+            self.ref.root_pos[0],
+            self.ref.root_quat_xyzw[0][[3, 0, 1, 2]],
+        )
+        self.dynamic_clock.catch_center = self.base_pos + heading_matrix(self.base_quat_wxyz).T @ ref_catch_local
         self.bridge = gb.Bridge(
             domain=args.domain,
             iface=args.iface,
@@ -115,10 +122,22 @@ class HumanXRealRunner:
         self.align_start_q = None
         self.align_start_t = 0.0
         self.motion_start_t = 0.0
+        self.wait_ball_start_t = 0.0
+        self.launch_candidate_count = 0
+        self.prev_ball_world = None
+        self.prev_ball_t = 0.0
+        self.last_ball_local = None
+        self.last_ball_world = None
+        self.last_ball_vel = None
+        self.current_ttc = float("inf")
+        self.current_reference_time = 0.0
+        self.max_reference_time = 0.0
+        self.reference_contact_latched = False
+        self.reference_contact_wall_time = None
         self.ball_reader = BallSocketReader(args.ball_socket) if args.ball_socket and not args.scripted_ball else None
         self.hand = None
         self.last_hand_send = 0.0
-        self.rec = {k: [] for k in ("t", "state", "motion_time", "q", "dq", "action", "target_q", "temp", "ball")}
+        self.rec = {k: [] for k in ("t", "state", "motion_time", "q", "dq", "action", "target_q", "temp", "ball", "ball_world", "ball_vel", "ttc")}
         self.events: list[dict] = []
         self.t0 = time.monotonic()
 
@@ -178,18 +197,37 @@ class HumanXRealRunner:
     def _slew(target: np.ndarray, previous: np.ndarray, max_delta: float) -> np.ndarray:
         return np.clip(target, previous - max_delta, previous + max_delta)
 
-    def _ball(self, motion_time: float) -> np.ndarray | None:
+    def _ball_state(self, motion_time: float = 0.0) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
         if self.args.scripted_ball:
-            return self.ref.ball_local(motion_time, self.base_pos, self.base_quat_wxyz)
+            local = self.ref.ball_local(motion_time, self.base_pos, self.base_quat_wxyz)
+            world = self.base_pos + heading_matrix(self.base_quat_wxyz).T @ local
+            return local, world, np.zeros(3)
         if self.ball_reader is None:
             return None
         latest = self.ball_reader.latest()
         if latest is None:
+            self.prev_ball_world = None
             return None
-        pos, timestamp = latest
+        local, timestamp = latest
         if time.monotonic() - timestamp > self.args.ball_max_age:
+            self.prev_ball_world = None
             return None
-        return pos
+        world = self.base_pos + heading_matrix(self.base_quat_wxyz).T @ local
+        vel = np.zeros(3)
+        if self.prev_ball_world is not None:
+            dt = timestamp - self.prev_ball_t
+            if 0.02 <= dt <= 0.2:
+                vel = (world - self.prev_ball_world) / dt
+        self.prev_ball_world = world.copy()
+        self.prev_ball_t = timestamp
+        self.last_ball_local = local.copy()
+        self.last_ball_world = world.copy()
+        self.last_ball_vel = vel.copy()
+        return local, world, vel
+
+    def _ball(self, motion_time: float = 0.0) -> np.ndarray | None:
+        ball = self._ball_state(motion_time)
+        return None if ball is None else ball[0]
 
     def update(self, state: gc.G1State) -> None:
         now = time.monotonic()
@@ -220,10 +258,21 @@ class HumanXRealRunner:
                 if self.hand is not None and not self.hand.ready():
                     self.event("REFUSED", "R1+X: Dex3 hand is not at the ready pose")
                     return
-                self.motion_start_t = now
-                self.runtime.reset(self.stand_q)
-                self.policy_target_q = self.stand_q.copy()
-                self.set_state("POLICY")
+                self.prev_ball_world = None
+                self.current_ttc = float("inf")
+                self.current_reference_time = 0.0
+                self.max_reference_time = 0.0
+                self.reference_contact_latched = False
+                self.reference_contact_wall_time = None
+                self.wait_ball_start_t = now
+                self.launch_candidate_count = 0
+                if self.args.scripted_ball:
+                    self.motion_start_t = now
+                    self.runtime.reset(self.stand_q)
+                    self.policy_target_q = self.stand_q.copy()
+                    self.set_state("POLICY")
+                else:
+                    self.set_state("WAIT_BALL")
                 return
         self.pending.clear()
 
@@ -271,12 +320,52 @@ class HumanXRealRunner:
                 self.last_hand_send = now
             return
 
+        if self.state == "WAIT_BALL":
+            with self.cmd_lock:
+                self.cmd_q, self.cmd_kp, self.cmd_kd = self.stand_q.copy(), self.cfg.kp, self.cfg.kd
+            ball_state = self._ball_state()
+            if ball_state is None:
+                self.damp("WAIT_BALL: no valid fresh ball observation")
+                return
+            _local, world, vel = ball_state
+            self.current_ttc = self.dynamic_clock.time_to_catch(world, vel)
+            if now - self.wait_ball_start_t > self.args.wait_ball_timeout:
+                self.damp("WAIT_BALL timeout")
+                return
+            launch_candidate = np.isfinite(self.current_ttc) and self.current_ttc <= self.args.max_start_ttc and np.linalg.norm(vel) >= self.args.min_launch_speed
+            self.launch_candidate_count = self.launch_candidate_count + 1 if launch_candidate else 0
+            if self.launch_candidate_count >= self.args.launch_confirm_frames:
+                self.motion_start_t = now
+                self.runtime.reset(self.stand_q)
+                self.policy_target_q = self.stand_q.copy()
+                self.max_reference_time = 0.0
+                self.reference_contact_latched = False
+                self.reference_contact_wall_time = None
+                self.event("LAUNCH", f"TTC={self.current_ttc:.3f}s speed={np.linalg.norm(vel):.3f}m/s")
+                self.set_state("POLICY")
+            return
+
         if self.state == "POLICY":
-            motion_time = now - self.motion_start_t
-            ball = self._ball(motion_time)
-            if ball is None:
+            wall_time = now - self.motion_start_t
+            ball_state = self._ball_state(wall_time)
+            if ball_state is None:
                 self.damp("no valid fresh ball observation")
                 return
+            ball, world, vel = ball_state
+            if self.args.scripted_ball:
+                motion_time = wall_time
+            else:
+                self.current_ttc = self.dynamic_clock.time_to_catch(world, vel)
+                if self.reference_contact_latched:
+                    motion_time = self.cfg.contact_time + (wall_time - self.reference_contact_wall_time)
+                else:
+                    motion_time = max(self.max_reference_time, self.dynamic_clock.reference_time(world, vel))
+                    self.max_reference_time = motion_time
+                    if motion_time >= self.cfg.contact_time - 1e-3:
+                        self.reference_contact_latched = True
+                        self.reference_contact_wall_time = wall_time
+                motion_time = float(np.clip(motion_time, 0.0, self.ref.duration))
+            self.current_reference_time = motion_time
             result = self.runtime.step(
                 state.q,
                 state.dq,
@@ -308,6 +397,9 @@ class HumanXRealRunner:
         self.rec["target_q"].append(self.cmd_q.copy() if target is None else np.asarray(target).copy())
         self.rec["temp"].append(state.temp.astype(np.float32).copy())
         self.rec["ball"].append(np.zeros(3) if ball is None else np.asarray(ball).copy())
+        self.rec["ball_world"].append(np.zeros(3) if self.last_ball_world is None else self.last_ball_world.astype(np.float32))
+        self.rec["ball_vel"].append(np.zeros(3) if self.last_ball_vel is None else self.last_ball_vel.astype(np.float32))
+        self.rec["ttc"].append(float(self.current_ttc) if np.isfinite(self.current_ttc) else np.nan)
 
     def save(self) -> None:
         stamp = time.strftime("%Y%m%d_%H%M%S", time.localtime())
@@ -323,6 +415,7 @@ class HumanXRealRunner:
         print(f"Base position offset: {args.base_x}, {args.base_y}, {args.base_z}; yaw offset: {args.base_yaw} deg", flush=True)
         print(f"Command rate: {args.cmd_hz:.0f} Hz; policy rate: {args.policy_hz:.0f} Hz; target slew: {args.target_rate:.1f} rad/s", flush=True)
         print("POLICY is locked until Sim2Sim passes or --allow-unvalidated-policy is explicitly supplied.", flush=True)
+        print(f"Dynamic reference: t_ref = {self.cfg.contact_time:.2f}s - TTC; WAIT_BALL starts POLICY when the ball launches.", flush=True)
         self.hand = Dex3HandCommander(self.cfg, domain=args.domain, iface=args.iface)
         if self.hand.enabled:
             self.hand.send_ready()
@@ -374,9 +467,8 @@ class HumanXRealRunner:
                         fired = self.combo.update(int(event["keys"]), float(event["t"]))
                         if fired and self.accept_buttons:
                             self.pending.extend((name, float(event["t"])) for name in fired)
-                    motion_time = time.monotonic() - self.motion_start_t if self.state == "POLICY" else 0.0
                     self.update(state)
-                    self._record(state, motion_time)
+                    self._record(state, self.current_reference_time, ball=self.last_ball_local)
                 next_tick += period
                 time.sleep(max(0.0, next_tick - time.monotonic()))
         except KeyboardInterrupt:
@@ -412,6 +504,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--base-yaw", type=float, default=0.0)
     parser.add_argument("--ball-socket", default="/tmp/g1_humanx_ball_obs.sock")
     parser.add_argument("--ball-max-age", type=float, default=0.2)
+    parser.add_argument("--ttc-radius", type=float, default=0.25)
+    parser.add_argument("--min-launch-speed", type=float, default=0.3, help="minimum ball speed to leave WAIT_BALL [m/s]")
+    parser.add_argument("--launch-confirm-frames", type=int, default=3, help="consecutive POLICY-rate frames required to confirm launch")
+    parser.add_argument("--max-start-ttc", type=float, default=2.0, help="maximum estimated TTC allowed to start POLICY [s]")
+    parser.add_argument("--wait-ball-timeout", type=float, default=30.0)
     parser.add_argument("--scripted-ball", action="store_true")
     parser.add_argument("--no-policy", action="store_true")
     parser.add_argument("--allow-unvalidated-policy", action="store_true")

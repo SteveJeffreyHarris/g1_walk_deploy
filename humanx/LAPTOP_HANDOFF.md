@@ -331,7 +331,14 @@ contact_time = 0.92s
 motion_start_time = contact_time - flight_time
 ```
 
-当前固定参考测试从 `motion_time = 0` 开始。
+Sim2Sim 和真机 runner 现在使用动态 TTC：
+
+```text
+TTC = 预测球进入接球范围的时间
+motion_time = contact_time - TTC
+```
+
+球静止时 `TTC = inf`，参考保持第 0 帧；球发出后参考时间自动增加。
 
 运行时需要：
 
@@ -607,6 +614,15 @@ local_curr_ball_position
 
 如果 `valid=false` 或位置不是有限三维向量，runner 会进入 DAMP。
 
+runner 使用连续球观测估计世界坐标速度：
+
+```text
+world_pos = base_pos + R_heading^T @ local_pos
+ball_vel = (world_pos(t) - world_pos(t-1)) / dt
+```
+
+`WAIT_BALL` 只有在球速超过 `--min-launch-speed` 且 TTC 小于 `--max-start-ttc` 时才进入 `POLICY`。
+
 ### 12.1 先不使用视觉
 
 第一轮真机建议使用脚本球轨迹：
@@ -662,6 +678,7 @@ mode_machine = 5
 DAMP
 → ALIGN
 → HOLD
+→ WAIT_BALL
 → POLICY
 → DAMP
 ```
@@ -670,7 +687,7 @@ DAMP
 
 ```text
 L2+up   从 DAMP 开始首帧对齐
-R1+X    从 HOLD 启动策略
+R1+X    从 HOLD 进入 WAIT_BALL；检测到球发出后自动启动 POLICY
 L2+B    立即 DAMP
 ```
 
@@ -682,8 +699,12 @@ L2+B    立即 DAMP
 4. 按 `L2+up` 对齐首帧；
 5. 等待进入 `HOLD`；
 6. 检查姿态、温升、电流；
-7. 按 `R1+X` 启动接球策略；
-8. 任意异常按 `L2+B`。
+7. 按 `R1+X` 进入 `WAIT_BALL`；
+8. 保持球静止，确认参考停在第 0 帧；
+9. 发球，runner 根据球速度和 TTC 自动进入 `POLICY`；
+10. 任意异常按 `L2+B`。
+
+`--scripted-ball` 保留旧的固定时间调试模式，不经过 `WAIT_BALL`。
 
 ## 15. 当前真机 runner 的限制
 
