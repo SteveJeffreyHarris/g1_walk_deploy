@@ -1,12 +1,15 @@
 # HumanX G1 接球策略：笔记本端详细交接说明
 
-本文是服务器端交给笔记本端 `g1_walk_deploy` agent 的完整操作说明。目标是让笔记本端在现有 SuperMimic 部署基础上，完成 HumanX 接球策略的环境验证、MuJoCo Sim2Sim、D435 球观测联调、真机安全验收，并分别测试 Dex3-1 和旧橡胶假手。
+本文是服务器端交给笔记本端 `g1_walk_deploy` agent 的完整操作说明。职责划分已经明确：服务器端负责从训练、评估、导出、部署包、Sim2Sim 到修复发布的整个流程；笔记本端只负责拉取发布版本、检查硬件环境、执行真机部署和回传日志。服务器端会先把 Sim2Sim 和部署合同全部验证通过，再交给笔记本端。
 
 ## 1. 当前 Git 状态
 
 远端 `main` 已包含：
 
 ```text
+5134cbd Fix HumanX standing and catch dynamics
+4ca410b Add ball physics and catch metrics to HumanX Sim2Sim
+8ae3521 Fix HumanX observation order and Sim2Sim initialization
 2d8072d Add rubber hand deployment variant
 3892b33 Add HumanX catch policy deployment runtime and assets
 49734c3 Add D435 ball and marker ground-frame localization
@@ -20,10 +23,20 @@ git pull origin main
 git log -5 --oneline
 ```
 
-必须看到 `3892b33` 和 `2d8072d`。
+必须看到 `5134cbd`、`4ca410b` 和 `8ae3521`。
 
-最新 Sim2Sim 修复还修正了观测字段顺序、历史缓存语义和默认测试时长。修复后 Dex3 与橡胶假手在完整 1.58 秒参考动作上均通过：
-`deploy_logs/humanx_sim2sim_fixed/summary.json`。
+服务器端已经在完整 1.58 秒参考动作上验证：Dex3 与橡胶假手均站立稳定并接住篮球。报告：
+
+```text
+deploy_logs/humanx_sim2sim_fixed/summary.json
+deploy_logs/humanx_ball_physics/summary.json
+```
+
+视频统一放在：
+
+```text
+humanx/videos/
+```
 
 ## 2. 最终模型和策略合同
 
@@ -510,9 +523,9 @@ Dex3：0.901s 接触，最终手球距离 0.179m，catch_success = true
 ```text
 deploy_logs/humanx_ball_physics/summary.json
 deploy_logs/humanx_ball_physics/dex3.json
-deploy_logs/humanx_ball_physics/dex3.mp4
+humanx/videos/sim2sim/dex3.mp4
 deploy_logs/humanx_ball_physics/rubber.json
-deploy_logs/humanx_ball_physics/rubber.mp4
+humanx/videos/sim2sim/rubber.mp4
 ```
 
 当前两种手的 Sim2Sim 接球门均已通过。Dex3 仍使用盒形手掌代理，手指级接触尚未模拟；真机前仍需验证精确手部几何和实际夹持策略。
